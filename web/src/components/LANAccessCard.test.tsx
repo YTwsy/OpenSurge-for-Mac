@@ -41,6 +41,23 @@ it('reports a bind failure without showing a working URL or QR', async () => {
   expect(screen.queryByText('正在监听')).toBeNull()
 })
 
+it('recovers from an inconclusive address check on the next poll without saving', async () => {
+  vi.mocked(lanAPI.settings).mockRejectedValueOnce(new Error('read failed')).mockResolvedValueOnce({
+    ...enabled, state: 'unavailable', addresses: [], url: undefined, error: 'address_check_pending',
+  }).mockResolvedValue(enabled)
+  render(<LANAccessCard />)
+  await screen.findByRole('alert')
+  await act(async () => window.dispatchEvent(new Event('opensurge:refresh')))
+  await screen.findByText('正在重新检测局域网地址，请稍候。')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByText(/请先连接局域网/)).toBeNull()
+  expect(screen.queryByTestId('address-qr')).toBeNull()
+  await act(async () => window.dispatchEvent(new Event('opensurge:refresh')))
+  expect((await screen.findByTestId('address-qr')).textContent).toBe(enabled.url)
+  expect(screen.queryByText(/正在重新检测/)).toBeNull()
+  expect(lanAPI.save).not.toHaveBeenCalled()
+})
+
 it('preserves an edited port and its revision while polling another window’s settings', async () => {
   render(<LANAccessCard />)
   fireEvent.click(await screen.findByRole('switch', { name: '允许局域网管理' }))

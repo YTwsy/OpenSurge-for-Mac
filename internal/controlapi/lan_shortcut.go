@@ -182,9 +182,9 @@ func (s *lanShortcutService) Close() error {
 	return nil
 }
 
-func startLANShortcut(ctx context.Context, binding lanSettings, listen func(string, string) (net.Listener, error), packet func(string, string) (net.PacketConn, error), addresses func() ([]lanAddress, error)) (*lanShortcutService, error) {
-	available := func() bool { return binding.Enabled && lanBindingAvailable(binding, addresses) }
-	if !available() {
+func startLANShortcut(ctx context.Context, binding lanSettings, listen func(string, string) (net.Listener, error), packet func(string, string) (net.PacketConn, error), addresses lanAddressSource) (*lanShortcutService, error) {
+	_, available, _ := addresses.check(binding)
+	if !binding.Enabled || !available {
 		return nil, fmt.Errorf("LAN binding is unavailable")
 	}
 	httpListener, err := listen("tcp4", net.JoinHostPort(binding.IPv4, "80"))
@@ -208,7 +208,8 @@ func startLANShortcut(ctx context.Context, binding lanSettings, listen func(stri
 		case <-service.done:
 			return false
 		default:
-			return available()
+			_, available, _ := addresses.check(binding)
+			return available
 		}
 	}
 	service.server = &http.Server{Handler: lanShortcutHandler(binding, live), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 3 * time.Second, MaxHeaderBytes: 8 << 10}
@@ -226,7 +227,10 @@ func startLANShortcut(ctx context.Context, binding lanSettings, listen func(stri
 				_ = service.Close()
 				return
 			case <-ticker.C:
-				if !available() {
+				// Every HTTP/DNS request still needs a fresh positive check.
+				// Retire the lease only when a complete read confirms loss.
+				_, available, err := addresses.check(binding)
+				if err == nil && !available {
 					_ = service.Close()
 					return
 				}

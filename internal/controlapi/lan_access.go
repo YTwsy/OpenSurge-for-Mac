@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,12 +16,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"open-mihomo-gateway/internal/config"
 )
 
 const defaultLANPort = 61768
+const lanAddressCheckPending = "address_check_pending"
 
 type lanSettings struct {
 	Enabled   bool   `json:"enabled"`
@@ -76,7 +79,7 @@ type lanAccessController struct {
 	attempts       map[string]lanAttemptWindow
 	globalAttempts lanAttemptWindow
 	passwordSlots  chan struct{}
-	addresses      func() ([]lanAddress, error)
+	addresses      lanAddressSource
 	listen         func(string, string) (net.Listener, error)
 	now            func() time.Time
 }
@@ -113,18 +116,26 @@ func (c *lanAccessController) path() string {
 	return filepath.Join(c.owner.store.Dir(), "lan-access.json")
 }
 
-func localLANAddresses() ([]lanAddress, error) {
+// Return all selectable addresses, reporting read errors that prevent verifying
+// the selected interface. A failure on an unrelated interface cannot hide it.
+type lanAddressSource func(selectedInterface string) ([]lanAddress, error)
+
+func localLANAddresses(selectedInterface string) ([]lanAddress, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
 	result := []lanAddress{}
+	var readErr error
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
 			continue
 		}
 		addresses, err := iface.Addrs()
 		if err != nil {
+			if iface.Name == selectedInterface || selectedInterface == "" {
+				readErr = err
+			}
 			continue
 		}
 		for _, value := range addresses {
@@ -141,7 +152,10 @@ func localLANAddresses() ([]lanAddress, error) {
 		}
 		return result[i].Interface < result[j].Interface
 	})
-	return result, nil
+	if selectedInterface == "" && len(result) > 0 {
+		readErr = nil
+	}
+	return result, readErr
 }
 
 func validLANSettings(value lanSettings) bool {
@@ -150,24 +164,29 @@ func validLANSettings(value lanSettings) bool {
 		value.PrefixLen >= 1 && value.PrefixLen <= 30 && value.Port >= 1024 && value.Port <= 65535
 }
 
-func (c *lanAccessController) bindingAvailable(value lanSettings) bool {
-	return lanBindingAvailable(value, c.addresses)
-}
-
-func lanBindingAvailable(value lanSettings, discover func() ([]lanAddress, error)) bool {
-	if !validLANSettings(value) {
-		return false
-	}
-	addresses, err := discover()
-	if err != nil {
-		return false
-	}
+func containsLANBinding(addresses []lanAddress, value lanSettings) bool {
 	for _, address := range addresses {
 		if address.Interface == value.Interface && address.IPv4 == value.IPv4 && address.PrefixLen == value.PrefixLen {
 			return true
 		}
 	}
 	return false
+}
+
+// A healthy binding takes one sample. On a miss or an inconclusive read,
+// confirm once with fresh OS data. Never authorize using an earlier result.
+func (discover lanAddressSource) check(value lanSettings) (addresses []lanAddress, available bool, err error) {
+	valid := validLANSettings(value)
+	for range 2 {
+		addresses, err = discover(value.Interface)
+		if err == nil {
+			available = valid && containsLANBinding(addresses, value)
+			if available || !valid {
+				break
+			}
+		}
+	}
+	return addresses, available, err
 }
 
 func lanConfigRevision(value lanAccessConfig) string {
@@ -181,8 +200,8 @@ func (c *lanAccessController) response() lanAccessResponse {
 	cfg, problem, listening := c.config, c.problem, c.server != nil
 	shortcut, shortcutError := c.shortcut != nil, c.shortcutError
 	c.mu.Unlock()
-	addresses, err := c.addresses()
-	if err != nil || addresses == nil {
+	addresses, available, err := c.addresses.check(cfg.lanSettings)
+	if addresses == nil {
 		addresses = []lanAddress{}
 	}
 	state := "disabled"
@@ -190,11 +209,12 @@ func (c *lanAccessController) response() lanAccessResponse {
 		state = "unavailable"
 	}
 	url := ""
-	if listening && c.bindingAvailable(cfg.lanSettings) {
+	if listening && available {
 		state = "listening"
 		url = "http://" + net.JoinHostPort(cfg.IPv4, strconv.Itoa(cfg.Port)) + "/"
-	} else if listening {
-		problem = "address_unavailable"
+	} else if problem == "" && (err != nil || listening) {
+		// Only the monitor can confirm and persist a pause requiring a local save.
+		problem = lanAddressCheckPending
 	}
 	response := lanAccessResponse{SchemaVersion: 1, lanSettings: cfg.lanSettings, Revision: lanConfigRevision(cfg),
 		PasswordSet: cfg.PasswordHash != "", State: state, URL: url, Error: problem, Addresses: addresses}
@@ -243,26 +263,46 @@ func (c *lanAccessController) reconcile() {
 	if c.pauseDirty && c.persist(c.config) == nil {
 		c.pauseDirty = false
 	}
-	if !c.config.Enabled || c.problem != "" {
+	if !c.config.Enabled || (c.problem != "" && c.problem != lanAddressCheckPending) {
 		return
 	}
-	if !c.bindingAvailable(c.config.lanSettings) {
+	_, available, err := c.addresses.check(c.config.lanSettings)
+	if err != nil {
+		if c.server != nil {
+			c.stopLocked()
+		}
+		if c.problem != lanAddressCheckPending {
+			log.Printf("OpenSurge LAN address check on %s failed, will retry: %v", c.config.Interface, err)
+		}
+		c.problem = lanAddressCheckPending
+		return
+	}
+	if !available {
 		c.stopLocked()
 		c.problem = "address_unavailable"
 		c.config.Paused = true
+		log.Printf("OpenSurge LAN management paused: %s no longer has %s/%d", c.config.Interface, c.config.IPv4, c.config.PrefixLen)
 		// Preserve the pause across service restarts. A storage failure still
 		// leaves this process closed; retry persistence on the next monitor tick.
 		c.pauseDirty = c.persist(c.config) != nil
 		return
 	}
-	if c.server != nil || c.problem != "" {
+	if c.server != nil {
 		return
 	}
 	listener, err := c.listen("tcp4", net.JoinHostPort(c.config.IPv4, strconv.Itoa(c.config.Port)))
 	if err != nil {
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			c.problem = lanAddressCheckPending
+			return
+		}
 		c.problem = "listen_failed"
 		return
 	}
+	if c.problem == lanAddressCheckPending {
+		log.Printf("OpenSurge LAN management resumed on %s", c.config.Interface)
+	}
+	c.problem = ""
 	c.generation++
 	server := &http.Server{Handler: c.handler(c.config.lanSettings, c.generation), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	c.server = server
@@ -361,9 +401,16 @@ func (c *lanAccessController) handleConfig(w http.ResponseWriter, r *http.Reques
 		writeError(w, 409, "revision_conflict", "reload LAN settings before saving")
 		return
 	}
-	if request.Enabled && (!validLANSettings(request.lanSettings) || !c.bindingAvailable(request.lanSettings)) {
-		writeError(w, 400, "lan_address_unavailable", "choose a current private IPv4 address and subnet")
-		return
+	if request.Enabled {
+		_, available, err := c.addresses.check(request.lanSettings)
+		if err != nil {
+			writeError(w, 503, "lan_address_check_failed", "could not verify the selected address, retry saving")
+			return
+		}
+		if !available {
+			writeError(w, 400, "lan_address_unavailable", "choose a current private IPv4 address and subnet")
+			return
+		}
 	}
 	if request.Password != "" {
 		hash, err := hashLANPassword(request.Password)
@@ -432,7 +479,10 @@ func (c *lanAccessController) handler(binding lanSettings, generation uint64) ht
 		c.mu.Lock()
 		active := c.config.Enabled && c.generation == generation && !c.closed && c.problem == ""
 		c.mu.Unlock()
-		if !active || !c.bindingAvailable(binding) {
+		if active {
+			_, active, _ = c.addresses.check(binding)
+		}
+		if !active {
 			writeError(w, 503, "lan_unavailable", "LAN access is unavailable")
 			return
 		}

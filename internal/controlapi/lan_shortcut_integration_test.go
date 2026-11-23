@@ -35,7 +35,7 @@ func TestLANShortcutRealDNSMasq(t *testing.T) {
 		return l, err
 	}
 	packet := func(network, _ string) (net.PacketConn, error) { return net.ListenPacket(network, dnsAddress) }
-	addresses := func() ([]lanAddress, error) {
+	addresses := func(string) ([]lanAddress, error) {
 		return []lanAddress{{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22}}, nil
 	}
 	shortcut, err := startLANShortcut(context.Background(), shortcutTestBinding, listen, packet, addresses)

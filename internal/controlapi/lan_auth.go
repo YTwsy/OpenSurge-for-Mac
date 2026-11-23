@@ -148,7 +148,7 @@ func (c *lanAccessController) isLocalClient(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	addresses, err := c.addresses()
+	addresses, err := c.addresses("")
 	if err != nil {
 		return false
 	}
