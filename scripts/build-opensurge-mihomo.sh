@@ -8,7 +8,9 @@ SOURCE_SHA256=ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216
 SOURCE_URL=https://github.com/MetaCubeX/mihomo/archive/3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8.tar.gz
 OUTPUT="${OPENSURGE_MIHOMO_OUTPUT:-$ROOT/bin/mihomo}"
 TARGET_ARCH="${OPENSURGE_MIHOMO_ARCH:-$(uname -m)}"
-VERSION="${OPENSURGE_MIHOMO_VERSION:-1.19.33-opensurge.1}"
+VERSION="${OPENSURGE_MIHOMO_VERSION:-1.19.33-opensurge.2}"
+SING_TUN_MODULE=github.com/metacubex/sing-tun
+SING_TUN_VERSION=v0.4.28
 GO_BIN="${GO_BIN:-$(command -v go || true)}"
 CACHE_DIR="${OPENSURGE_MIHOMO_CACHE_DIR:-$ROOT/runtime/release-tools/cache/mihomo-builds}"
 CACHE_HELPER="$ROOT/scripts/mihomo-build-cache.py"
@@ -65,9 +67,26 @@ cp -R "$ROOT/patches/mihomo/overlay/listener" "$work_dir/"
 cp "$ROOT/patches/mihomo/overlay/config/opensurge_ipv6_test.go" "$work_dir/config/"
 mkdir -p "$(dirname "$OUTPUT")"
 
+# Local replacements bypass go.sum verification. Match the module selected by
+# the pinned upstream archive, then verify the cached contents before copying.
+expected_module=$(awk -v m="$SING_TUN_MODULE" -v v="$SING_TUN_VERSION" '$1 == m && $2 == v { print $1, $2, $3 }' go.sum)
+"$GO_BIN" mod download "$SING_TUN_MODULE"
+selected_module=$("$GO_BIN" list -m -f '{{.Path}} {{.Version}} {{.Sum}}' "$SING_TUN_MODULE")
+[[ -n "$expected_module" && "$selected_module" == "$expected_module" ]] || {
+  echo "sing-tun module does not match the pinned version and checksum" >&2
+  exit 1
+}
+"$GO_BIN" mod verify
+sing_tun_source=$("$GO_BIN" list -m -f '{{.Dir}}' "$SING_TUN_MODULE")
+cp -R "$sing_tun_source" opensurge-sing-tun
+chmod -R u+w opensurge-sing-tun
+patch -d opensurge-sing-tun -p1 <"$ROOT/patches/mihomo/0002-sing-tun-validate-packet-input.patch"
+"$GO_BIN" mod edit "-replace=$SING_TUN_MODULE@$SING_TUN_VERSION=./opensurge-sing-tun"
+
 build_output="$work_dir/mihomo-opensurge"
 
-# Native tests simulate an absent IPv6 uplink; no interfaces or routes are changed.
+# Run against the replacement in the same module graph and build tags as mihomo.
+"$GO_BIN" test -tags with_gvisor "$SING_TUN_MODULE" -run '^TestOpenSurgePacketValidation' -count=1
 "$GO_BIN" test -tags with_gvisor ./config -run '^TestOpenSurgeIPv6WithoutNativeUplink$' -count=1
 GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 \
   "$GO_BIN" build -tags with_gvisor -trimpath \
