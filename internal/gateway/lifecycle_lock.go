@@ -4,12 +4,26 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"open-mihomo-gateway/internal/config"
 	"open-mihomo-gateway/internal/runtime"
 )
 
 var ErrLifecycleOperationInProgress = runtime.ErrLifecycleOperationInProgress
+
+type expectedRuntimeStartKey struct{}
+
+// WithExpectedRuntimeStart binds an automatic restart to the gateway that
+// supplied its health sample. Manual restarts target the current gateway.
+func WithExpectedRuntimeStart(ctx context.Context, start time.Time) context.Context {
+	return context.WithValue(ctx, expectedRuntimeStartKey{}, start)
+}
+
+func ExpectedRuntimeStart(ctx context.Context) (time.Time, bool) {
+	start, ok := ctx.Value(expectedRuntimeStartKey{}).(time.Time)
+	return start, ok
+}
 
 type lifecycleLock struct {
 	lock *runtime.LifecycleLock
@@ -99,7 +113,7 @@ func StopConfig(ctx context.Context, configPath string) error {
 		loadLocked:  config.LoadRecovery,
 		runLocked: func(ctx context.Context, cfg config.Config) error {
 			manager := New(cfg)
-			return manager.stop(ctx)
+			return manager.stop(ctx, true)
 		},
 	})
 }

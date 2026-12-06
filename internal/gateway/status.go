@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"open-mihomo-gateway/internal/config"
 	"open-mihomo-gateway/internal/device"
@@ -39,6 +40,9 @@ type Status struct {
 	IPv6Packet          string `json:"ipv6_packet"`
 	NativeIPv6Available bool   `json:"native_ipv6_available"`
 	IPv6Reason          string `json:"ipv6_reason"`
+
+	RuntimeStartedAt time.Time `json:"-"`
+	StopRequested    bool      `json:"-"`
 }
 
 func (m Manager) Status(ctx context.Context) (Status, error) {
@@ -158,6 +162,8 @@ func (m Manager) Status(ctx context.Context) (Status, error) {
 	return Status{
 		Gateway:             gatewayStatus,
 		RuntimeState:        runtimeState,
+		RuntimeStartedAt:    state.StartedAt,
+		StopRequested:       state.StopRequested,
 		Interface:           m.cfg.Gateway.Interface,
 		LANIP:               m.cfg.Gateway.LANIP,
 		DHCP:                dhcpStatus,

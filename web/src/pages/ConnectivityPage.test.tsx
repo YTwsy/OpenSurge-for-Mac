@@ -115,17 +115,25 @@ describe('ConnectivityPage', () => {
     expect((screen.getByRole('button', { name: '检测全部' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('suppresses the manual recovery card while the backend is observing or recovering', async () => {
+  it('shows the retry policy during automatic recovery and clears the notice when stopped', async () => {
     const automatic = {
       ...running,
       status: { ...running.status, gateway: 'degraded', mihomo: 'stopped', runtime_state: 'active' },
       mihomo_recovery: { state: 'recovering', reason: 'process_missing' },
     } as Overview
-    render(<ConnectivityPage overview={automatic} onChanged={onChanged} />)
+    const { rerender } = render(<ConnectivityPage overview={automatic} onChanged={onChanged} />)
     await screen.findByText('百度')
     expect(screen.queryByRole('button', { name: '恢复 Mihomo' })).toBeNull()
     expect(screen.getByText('正在自动恢复 Mihomo')).toBeTruthy()
+    expect(screen.getByText(/10 秒和 30 秒/)).toBeTruthy()
     expect((screen.getByRole('button', { name: '检测全部' }) as HTMLButtonElement).disabled).toBe(true)
+
+    rerender(<ConnectivityPage overview={{
+      ...automatic,
+      status: { ...automatic.status, gateway: 'stopped', runtime_state: 'none' },
+    }} onChanged={onChanged} />)
+    expect(screen.queryByText('正在自动恢复 Mihomo')).toBeNull()
+    expect(screen.queryByRole('button', { name: '恢复 Mihomo' })).toBeNull()
   })
 
   it('blocks mihomo-only recovery for a runtime interrupted by system reboot', async () => {

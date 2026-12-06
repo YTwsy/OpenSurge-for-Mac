@@ -568,8 +568,8 @@ func TestReloadStopsBeforeRestartAndWritesFreshState(t *testing.T) {
 	if !errors.As(err, &reloadErr) || reloadErr.Phase != ReloadStop {
 		t.Fatalf("stop failure lost reload phase: %v", err)
 	}
-	if _, exists, err := runtime.LoadState(paths.StateFile); err != nil || !exists {
-		t.Fatalf("partial stop erased runtime: exists=%t err=%v", exists, err)
+	if state, exists, err := runtime.LoadState(paths.StateFile); err != nil || !exists || state.StopRequested {
+		t.Fatalf("reload stop must preserve automatic recovery: state=%#v exists=%t err=%v", state, exists, err)
 	}
 	dhcpManager.stopErr = nil
 	mihomoManager.startPID = 0
@@ -601,9 +601,20 @@ func TestRestartMihomoValidatesBeforeStoppingLiveProcess(t *testing.T) {
 		newMihomo: func(config.Config, runtime.Paths) mihomoService { return mihomoManager }, now: time.Now,
 	}}
 
-	err := manager.RestartMihomo(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "invalid prepared config") {
-		t.Fatalf("RestartMihomo() error=%v", err)
+	for _, sample := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"manual", t.Context(), "invalid prepared config"},
+		{"current runtime", WithExpectedRuntimeStart(t.Context(), original.StartedAt), "invalid prepared config"},
+		{"replaced runtime", WithExpectedRuntimeStart(t.Context(), original.StartedAt.Add(-time.Minute)), "runtime changed"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if err := manager.RestartMihomo(sample.ctx); err == nil || !strings.Contains(err.Error(), sample.want) {
+				t.Fatalf("RestartMihomo() error=%v, want %q", err, sample.want)
+			}
+		})
 	}
 	if mihomoManager.stopCalled || mihomoManager.startCalled {
 		t.Fatal("restart touched the live process before prepared config validation passed")
@@ -765,7 +776,7 @@ func TestStopFailureRetainsRuntimeStateForRetryAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
-		geteuid: func() int { return 0 }, loadState: runtime.LoadState, removeState: runtime.RemoveState,
+		geteuid: func() int { return 0 }, loadState: runtime.LoadState, saveState: runtime.SaveState, removeState: runtime.RemoveState,
 		newDHCP: func(config.Config, runtime.Paths) dhcpService {
 			return &fakeDHCP{stopErr: errors.New("dnsmasq did not stop")}
 		},
@@ -776,9 +787,32 @@ func TestStopFailureRetainsRuntimeStateForRetryAndRecovery(t *testing.T) {
 	if err := manager.Stop(context.Background()); err == nil || !strings.Contains(err.Error(), "dnsmasq did not stop") {
 		t.Fatalf("Stop() error=%v", err)
 	}
-	if _, exists, err := runtime.LoadState(paths.StateFile); err != nil || !exists {
-		t.Fatalf("runtime state exists=%v err=%v", exists, err)
+	state, exists, err := runtime.LoadState(paths.StateFile)
+	if err != nil || !exists || !state.StopRequested {
+		t.Fatalf("partial stop lost operator intent: state=%#v exists=%v err=%v", state, exists, err)
 	}
+	status, err := statusTestManager(cfg).Status(t.Context())
+	if err != nil || !status.StopRequested || !status.RuntimeStartedAt.Equal(state.StartedAt) {
+		t.Fatalf("status lost stop intent or runtime identity: status=%#v err=%v", status, err)
+	}
+	if err := manager.RestartMihomo(t.Context()); err == nil || !strings.Contains(err.Error(), "gateway stop was requested") {
+		t.Fatalf("restart after partial stop: %v", err)
+	}
+	if err := manager.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "gateway stop was requested") {
+		t.Fatalf("reload after partial stop: %v", err)
+	}
+}
+
+func TestStopFinishesCleanupWhenStopIntentCannotBeWritten(t *testing.T) {
+	m, _, _, _ := dnsLifecycleFixture(t)
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	m.deps.saveState = func(string, runtime.State) error { return errors.New("state write failed") }
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertDNSRuntimeCleared(t, m)
 }
 
 func TestStopClearsPreviousBootRuntimeWithoutTouchingStalePIDsOrKernelState(t *testing.T) {
@@ -810,7 +844,7 @@ func TestStopClearsPreviousBootRuntimeWithoutTouchingStalePIDsOrKernelState(t *t
 	sysctlManager := &fakeSysctl{}
 	systemProxyManager := &fakeLocalSystemProxy{}
 	manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
-		geteuid: func() int { return 0 }, loadState: runtime.LoadState, removeState: runtime.RemoveState,
+		geteuid: func() int { return 0 }, loadState: runtime.LoadState, saveState: runtime.SaveState, removeState: runtime.RemoveState,
 		newDHCP:             func(config.Config, runtime.Paths) dhcpService { return dhcpManager },
 		newMihomo:           func(config.Config, runtime.Paths) mihomoService { return mihomoManager },
 		newPF:               func(config.Config, runtime.Paths) pfService { return pfManager },
@@ -857,6 +891,7 @@ func TestStopKeepsPreviousBootRuntimeWhenSystemProxyRestoreFails(t *testing.T) {
 	manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
 		geteuid:             func() int { return 0 },
 		loadState:           runtime.LoadState,
+		saveState:           runtime.SaveState,
 		removeState:         runtime.RemoveState,
 		newLocalSystemProxy: func() localSystemProxyService { return systemProxyManager },
 		currentBoot:         func() (runtime.BootSession, error) { return runtime.BootSession{ID: "current-boot"}, nil },
@@ -892,7 +927,7 @@ func TestStopDoesNotSignalCurrentBootPIDWithDifferentFingerprint(t *testing.T) {
 	dhcpManager := &fakeDHCP{}
 	mihomoManager := &fakeMihomo{}
 	manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
-		geteuid: func() int { return 0 }, loadState: runtime.LoadState, removeState: runtime.RemoveState,
+		geteuid: func() int { return 0 }, loadState: runtime.LoadState, saveState: runtime.SaveState, removeState: runtime.RemoveState,
 		newDHCP:        func(config.Config, runtime.Paths) dhcpService { return dhcpManager },
 		newMihomo:      func(config.Config, runtime.Paths) mihomoService { return mihomoManager },
 		newPF:          func(config.Config, runtime.Paths) pfService { return &fakePF{} },
@@ -951,7 +986,7 @@ func TestStopProxyRestoreFailureKeepsServicesRunningAndStateRetryable(t *testing
 	mihomoManager := &fakeMihomo{}
 	systemProxyManager := &fakeLocalSystemProxy{restoreErr: errors.New("networksetup failed")}
 	manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
-		geteuid: func() int { return 0 }, loadState: runtime.LoadState, removeState: runtime.RemoveState,
+		geteuid: func() int { return 0 }, loadState: runtime.LoadState, saveState: runtime.SaveState, removeState: runtime.RemoveState,
 		newDHCP:             func(config.Config, runtime.Paths) dhcpService { return dhcpManager },
 		newMihomo:           func(config.Config, runtime.Paths) mihomoService { return mihomoManager },
 		newPF:               func(config.Config, runtime.Paths) pfService { return &fakePF{} },
