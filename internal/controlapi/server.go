@@ -248,7 +248,7 @@ func New(options Options) (*Server, error) {
 			return gateway.New(cfg).Status(ctx)
 		},
 		doctor:          newDoctorController(doctor.Run),
-		mihomoRecovery:  newMihomoRecoveryController(),
+		mihomoRecovery:  newMihomoRecoveryController(store),
 		sleepPrevention: newSleepPreventionController(options.SleepRunner, configPath),
 		token:           token,
 		baseURL:         "http://" + options.Addr,
@@ -947,6 +947,7 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var manualRuntimeStart time.Time
 	if action == "restart-mihomo" {
 		state, exists, stateErr := runtime.LoadState(runtime.NewPaths(cfg).StateFile)
 		if stateErr != nil {
@@ -966,6 +967,11 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "runtime_interrupted", "gateway runtime was interrupted by a system reboot; stop to clean stale state before starting again")
 			return
 		}
+		manualRuntimeStart = state.StartedAt
+		if state.StopRequested {
+			writeError(w, http.StatusConflict, "gateway_stopping", "finish gateway stop cleanup before restarting mihomo")
+			return
+		}
 		if !mihomoRecoveryStageAllowed(cfg.Gateway.Mode, recovery.Stage) {
 			writeError(w, http.StatusConflict, "recovery_precondition", "same-LAN DHCP takeover can restart mihomo only while the gateway is active")
 			return
@@ -980,17 +986,19 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gatewayActivity.update(op)
-	if action == "restart-mihomo" {
-		s.mihomoRecovery.beginManual()
+	if action == "stop" {
+		s.mihomoRecovery.cancelForStop()
+	} else if action == "restart-mihomo" {
+		s.mihomoRecovery.beginManual(manualRuntimeStart)
 	}
 	locked = false
-	go s.runOperationLocked(op, cfg.Gateway.Mode, recovery, startWorkspace, nil)
+	go s.runOperationLocked(context.Background(), op, cfg.Gateway.Mode, recovery, startWorkspace, nil)
 	writeJSON(w, http.StatusAccepted, op)
 }
 
-func (s *Server) runOperationLocked(op Operation, topology string, recoveryBefore RecoveryState, startWorkspace *PolicyWorkspaceInput, completed func(error)) {
+func (s *Server) runOperationLocked(parent context.Context, op Operation, topology string, recoveryBefore RecoveryState, startWorkspace *PolicyWorkspaceInput, completed func(error)) {
 	defer s.lifecycleMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), gatewayOperationTimeout)
+	ctx, cancel := context.WithTimeout(parent, gatewayOperationTimeout)
 	defer cancel()
 	ctx = s.observeOperation(ctx, &op)
 	var err error
@@ -1033,7 +1041,7 @@ func (s *Server) runOperationLocked(op Operation, topology string, recoveryBefor
 	if completed != nil {
 		completed(err)
 	} else if op.Kind == "restart-mihomo" {
-		s.mihomoRecovery.finishManual(err)
+		s.mihomoRecovery.finish(err)
 	}
 }
 

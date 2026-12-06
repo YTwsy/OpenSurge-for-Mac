@@ -3,6 +3,7 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,37 +15,47 @@ import (
 	"open-mihomo-gateway/internal/gateway"
 )
 
-func TestAutoMihomoRecoveryRestartsMissingProcessOncePerIncident(t *testing.T) {
+func TestAutoMihomoRecoveryBackoffPerIncident(t *testing.T) {
 	server := newTestServer(t)
 	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryGatewayActive, Required: true}); err != nil {
 		t.Fatal(err)
 	}
-	status := gateway.Status{Gateway: "degraded", RuntimeState: "active", Mihomo: "stopped"}
+	status := gateway.Status{Gateway: "degraded", RuntimeState: "active", Mihomo: "stopped", RuntimeStartedAt: time.Now()}
 	server.gatewayStatus = func(context.Context, config.Config) (gateway.Status, error) { return status, nil }
 	runner := &countingActionRunner{}
 	server.runner = runner
-
-	server.evaluateMihomoRecovery(t.Context())
-	waitForRunnerCount(t, runner, 1)
-	waitForRecoveryOperationCompletion(t, server)
-	server.evaluateMihomoRecovery(t.Context())
-	time.Sleep(30 * time.Millisecond)
-	if got := runner.Count(); got != 1 {
-		t.Fatalf("automatic restart count=%d, want one attempt for the incident", got)
+	now := time.Now()
+	server.mihomoRecovery.now = func() time.Time { return now }
+	check := func(advance time.Duration, want int) {
+		t.Helper()
+		now = now.Add(advance)
+		server.evaluateMihomoRecovery(t.Context())
+		server.lifecycleMu.Lock() // join the operation, including its completion checkpoint
+		server.lifecycleMu.Unlock()
+		if got := runner.Count(); got != want {
+			t.Fatalf("at %v: calls=%d, want %d", now, got, want)
+		}
 	}
-	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryFailed || got.Error != "mihomo remained unhealthy after restart" {
-		t.Fatalf("unhealthy status after successful restart command=%#v", got)
+	check(0, 1)
+	check(10*time.Second-time.Nanosecond, 1)
+	check(time.Nanosecond, 2)
+	// Restarting the Control Service must not renew the same gateway's budget.
+	server.mihomoRecovery = newMihomoRecoveryController(server.store)
+	server.mihomoRecovery.now = func() time.Time { return now }
+	check(30*time.Second-time.Nanosecond, 2)
+	check(time.Nanosecond, 3)
+	check(time.Hour, 3)
+	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryFailed {
+		t.Fatalf("exhausted recovery=%#v", got)
 	}
-
-	status = gateway.Status{Gateway: "running", RuntimeState: "active", Mihomo: "running (test)"}
-	server.evaluateMihomoRecovery(t.Context())
+	status.Mihomo = "running (test)"
+	check(time.Second, 3)
 	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryRecovering {
-		t.Fatalf("single healthy sample completed recovery=%#v", got)
+		t.Fatalf("first healthy sample=%#v", got)
 	}
-	server.evaluateMihomoRecovery(t.Context())
-	status = gateway.Status{Gateway: "degraded", RuntimeState: "active", Mihomo: "stopped"}
-	server.evaluateMihomoRecovery(t.Context())
-	waitForRunnerCount(t, runner, 2)
+	check(5*time.Second, 3)
+	status.Mihomo = "stopped"
+	check(5*time.Second, 4)
 }
 
 func TestAutoMihomoRecoveryObservationErrorsDoNotResetIncident(t *testing.T) {
@@ -77,15 +88,15 @@ func TestAutoMihomoRecoveryObservationErrorsDoNotResetIncident(t *testing.T) {
 	if got := runner.Count(); got != 1 {
 		t.Fatalf("observation errors allowed %d restarts for one incident", got)
 	}
-	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryFailed {
-		t.Fatalf("continued failure after unknown observations=%#v", got)
+	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryRecovering {
+		t.Fatalf("continued failure during cooldown=%#v", got)
 	}
 }
 
 func TestAutoMihomoRecoveryUnknownBreaksHealthyConfirmationSequence(t *testing.T) {
-	controller := newMihomoRecoveryController()
-	controller.beginManual()
-	controller.finishManual(nil)
+	controller := newMihomoRecoveryController(nil)
+	controller.beginManual(time.Time{})
+	controller.finish(nil)
 
 	controller.observeHealthy()
 	controller.observeUnknown()
@@ -154,13 +165,19 @@ func TestAutoMihomoRecoveryFailureStopsUntilManualFallbackOrHealth(t *testing.T)
 	runner := &countingActionRunner{err: errors.New("replacement did not become ready")}
 	server.runner = runner
 
-	server.evaluateMihomoRecovery(t.Context())
-	waitForRunnerCount(t, runner, 1)
-	waitForRecoveryState(t, server, mihomoRecoveryFailed)
-	server.evaluateMihomoRecovery(t.Context())
-	time.Sleep(30 * time.Millisecond)
-	if got := runner.Count(); got != 1 {
-		t.Fatalf("failed incident retried automatically %d times", got)
+	now := time.Now()
+	server.mihomoRecovery.now = func() time.Time { return now }
+	for i, delay := range []time.Duration{0, 10 * time.Second, 30 * time.Second, time.Hour} {
+		now = now.Add(delay)
+		server.evaluateMihomoRecovery(t.Context())
+		server.lifecycleMu.Lock()
+		server.lifecycleMu.Unlock()
+		if got := runner.Count(); got != min(i+1, 3) {
+			t.Fatalf("attempts after step %d=%d", i, got)
+		}
+	}
+	if server.mihomoRecovery.snapshot().State != mihomoRecoveryFailed {
+		t.Fatalf("expected manual fallback after three failures")
 	}
 	status := server.mihomoRecovery.snapshot()
 	if status.Reason != mihomoFailureProcessMissing || status.Error != "replacement did not become ready" {
@@ -222,6 +239,112 @@ func TestAutoMihomoRecoveryWaitsForExternalLifecycleOperation(t *testing.T) {
 	}
 	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryIdle {
 		t.Fatalf("external lifecycle operation changed recovery state=%#v", got)
+	}
+}
+
+func TestAutoMihomoRecoveryStopCancelsPendingRetries(t *testing.T) {
+	for _, source := range []string{"http", "cli-cleanup-pending", "cli-stopped"} {
+		t.Run(source, func(t *testing.T) {
+			server := newTestServer(t)
+			if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryGatewayActive}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			status := gateway.Status{RuntimeState: "active", Mihomo: "stopped", RuntimeStartedAt: now}
+			server.gatewayStatus = func(context.Context, config.Config) (gateway.Status, error) { return status, nil }
+			server.mihomoRecovery.now = func() time.Time { return now }
+			runner := &countingActionRunner{err: errors.New("operation failed")}
+			server.runner = runner
+			server.evaluateMihomoRecovery(t.Context())
+			server.lifecycleMu.Lock()
+			server.lifecycleMu.Unlock()
+			want := 1
+			switch source {
+			case "http":
+				resp := performAuthorized(server, http.MethodPost, "/api/v1/gateway/stop", nil)
+				if resp.Code != http.StatusAccepted {
+					t.Fatalf("stop: %s", resp.Body.String())
+				}
+				server.lifecycleMu.Lock()
+				server.lifecycleMu.Unlock()
+				want++ // stop also used the runner, and the failed stop retained an active runtime
+			case "cli-cleanup-pending":
+				status.StopRequested = true
+			case "cli-stopped":
+				status.RuntimeState = "none"
+			}
+			now = now.Add(time.Minute)
+			server.evaluateMihomoRecovery(t.Context())
+			server.lifecycleMu.Lock()
+			server.lifecycleMu.Unlock()
+			if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryIdle || runner.Count() != want {
+				t.Fatalf("after stop: recovery=%#v calls=%d", got, runner.Count())
+			}
+			status = gateway.Status{RuntimeState: "active", RuntimeStartedAt: now, Mihomo: "stopped"}
+			server.evaluateMihomoRecovery(t.Context())
+			server.lifecycleMu.Lock()
+			server.lifecycleMu.Unlock()
+			if runner.Count() != want+1 {
+				t.Fatal("fresh gateway inherited the canceled incident")
+			}
+		})
+	}
+}
+
+func TestMihomoRecoveryReservationSurvivesServiceInterruption(t *testing.T) {
+	store := NewStore(t.TempDir())
+	now := time.Now()
+	status := gateway.Status{RuntimeState: "active", RuntimeStartedAt: now.Add(-time.Hour)}
+	c := newMihomoRecoveryController(store)
+	c.now = func() time.Time { return now }
+	if !c.observeRuntime(status) || !c.beginIfDue(mihomoFailureProcessMissing) {
+		t.Fatal("first restart not reserved")
+	}
+	now = now.Add(time.Minute)
+	c = newMihomoRecoveryController(store)
+	c.now = func() time.Time { return now }
+	if !c.observeRuntime(status) || c.beginIfDue(mihomoFailureProcessMissing) {
+		t.Fatal("in-flight reservation bypassed cooldown")
+	}
+	now = now.Add(10 * time.Second)
+	if !c.beginIfDue(mihomoFailureProcessMissing) {
+		t.Fatal("next attempt not eligible")
+	}
+	budget, err := store.loadMihomoRecoveryBudget()
+	if err != nil || budget.Attempts != 2 {
+		t.Fatalf("budget=%+v err=%v", budget, err)
+	}
+}
+
+func TestMihomoRecoveryUnreadableBudgetClearsAtConfirmedStop(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if err := os.WriteFile(filepath.Join(store.Dir(), mihomoRecoveryBudgetFile), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newMihomoRecoveryController(store)
+	active := gateway.Status{RuntimeState: "active", RuntimeStartedAt: time.Now()}
+	if c.observeRuntime(active) || c.snapshot().State != mihomoRecoveryFailed {
+		t.Fatal("unreadable budget allowed recovery")
+	}
+	c.observeRuntime(gateway.Status{RuntimeState: "none"})
+	active.RuntimeStartedAt = active.RuntimeStartedAt.Add(time.Second)
+	if !c.observeRuntime(active) || !c.beginIfDue(mihomoFailureProcessMissing) {
+		t.Fatal("clean stop did not clear damaged budget")
+	}
+}
+
+func TestMihomoRecoveryStopBeforeFirstObservation(t *testing.T) {
+	c := newMihomoRecoveryController(nil)
+	now := time.Now()
+	active := gateway.Status{RuntimeState: "active", RuntimeStartedAt: now.Add(-time.Minute)}
+	c.now = func() time.Time { return now }
+	c.cancelForStop()
+	if c.observeRuntime(active) {
+		t.Fatal("old runtime still eligible after stop")
+	}
+	active.RuntimeStartedAt = now.Add(time.Minute)
+	if !c.observeRuntime(active) {
+		t.Fatal("new runtime blocked after stop/start between polls")
 	}
 }
 

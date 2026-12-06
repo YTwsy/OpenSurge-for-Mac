@@ -691,6 +691,9 @@ func (m Manager) reload(ctx context.Context) error {
 	if !state.BelongsToBoot(bootSession) {
 		return fmt.Errorf("gateway runtime was interrupted by a system reboot; run stop to clean the interrupted runtime, then start the gateway")
 	}
+	if state.StopRequested {
+		return fmt.Errorf("gateway stop was requested; finish stop cleanup before reloading")
+	}
 	dhcpManager := deps.newDHCP(m.cfg, m.paths)
 	appliedCfg := appliedConfigFromState(m.cfg, state)
 	mihomoManager := deps.newMihomo(appliedCfg, m.paths)
@@ -706,7 +709,7 @@ func (m Manager) reload(ctx context.Context) error {
 	if err := m.validateReloadCandidate(ctx); err != nil {
 		return &ReloadError{Phase: ReloadValidation, Err: err}
 	}
-	if err := m.stop(ctx); err != nil {
+	if err := m.stop(ctx, false); err != nil {
 		return &ReloadError{Phase: ReloadStop, Err: err}
 	}
 	if err := m.start(ctx); err != nil {
@@ -746,6 +749,12 @@ func (m Manager) restartMihomo(ctx context.Context) error {
 	}
 	if !state.BelongsToBoot(bootSession) {
 		return fmt.Errorf("gateway runtime was interrupted by a system reboot; run stop to clean the interrupted runtime, then start the gateway")
+	}
+	if state.StopRequested {
+		return fmt.Errorf("gateway stop was requested; finish stop cleanup before restarting mihomo")
+	}
+	if expected, ok := ExpectedRuntimeStart(ctx); ok && !expected.Equal(state.StartedAt) {
+		return fmt.Errorf("gateway runtime changed since the recovery check")
 	}
 	desiredProfileDigest, err := config.MihomoProfileDigest(m.cfg)
 	if err != nil {
@@ -938,20 +947,27 @@ func (m Manager) Stop(ctx context.Context) error {
 	if m.gatewayDeps().geteuid() != 0 {
 		return fmt.Errorf("stop requires sudo/root privileges")
 	}
-	return m.withLifecycleLock(func() error { return m.stop(ctx) })
+	return m.withLifecycleLock(func() error { return m.stop(ctx, true) })
 }
 
-func (m Manager) stop(ctx context.Context) error {
+func (m Manager) stop(ctx context.Context, operatorRequested bool) error {
 	ReportProgress(ctx, "checking_runtime")
 	deps := m.gatewayDeps()
 	if deps.geteuid() != 0 {
 		return fmt.Errorf("stop requires sudo/root privileges")
 	}
+	state, exists, err := deps.loadState(m.paths.StateFile)
+	if err == nil && exists && operatorRequested && !state.StopRequested {
+		// Keep other processes from recovering this runtime after partial cleanup.
+		state.StopRequested = true
+		if err := deps.saveState(m.paths.StateFile, state); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not record gateway stop request: %v. Continuing cleanup.\n", err)
+		}
+	}
 	// A prepared journal can lack enough identity to signal its process.
 	// Retain that error and journal, but still clean independently tracked
 	// gateway resources instead of making the whole recovery path unavailable.
 	cleanupErr := m.stopPreparedEngine(deps)
-	state, exists, err := deps.loadState(m.paths.StateFile)
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}

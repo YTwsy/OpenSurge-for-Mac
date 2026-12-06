@@ -233,13 +233,20 @@ Mihomo 可执行文件、已渲染配置、实际使用的 profile/工作目录�
 profile digest、boot、PID 指纹和真实 `mihomo -t` 不变。该调整不代表已建立完整的 applied
 配置清单：当前 `LoadRuntime` 的其他语义校验仍保留。
 
-Control Service 会在当前 boot、有效 active runtime 和允许的 DHCP 接管阶段内监测这条
-恢复路径。Mihomo 进程缺失立即触发一次自动恢复；controller 的 `connection refused`
-需要连续两次观测才触发。每个未恢复 incident 最多自动尝试一次；命令完成后仍要等新的
-连续健康 status 才算恢复，持续异常会转为 `failed` 并在连通性页显示手动兜底。配置或
-status 读取失败、runtime 非 active、以及不允许恢复的 DHCP 接管阶段都属于 unknown：
-既不触发恢复，也不能累计健康确认或清除本次 incident 的单次尝试保护。上次开机留下的
-interrupted runtime 同样不会触发。
+Control Service 每 5 秒巡检当前开机期间的 active runtime。DHCP 接管阶段允许恢复时，
+发现 Mihomo 进程缺失就立即尝试重启，controller 的 `connection refused` 需要连续
+两次观测确认。每次故障最多自动重启三次。第二、三次分别从上一次尝试完成起冷却
+10 秒、30 秒，到期后在首次仍能确认故障的巡检中重试。第三次仍然失败时，状态转为
+`failed`，连通性页显示手动恢复入口。连续两次健康观测才结束本次故障并重置次数。
+
+Control Service 以网关 runtime 的启动时间识别同一次运行，在发起自动重启前先持久化
+已用次数，命令完成后持久化下一次可重试时间。Control Service 自身重启时沿用同一次
+网关运行的次数和冷却时间。如果上一次重启命令尚未报告结果，已预留的次数仍计入
+总数，从重新接管时开始相应的冷却。缺少启动时间的旧 runtime 只能在内存中计数。
+
+用户主动停止网关会取消待执行的重试。巡检只对当前有效的网关运行发起恢复。
+配置或状态读取失败、上次开机留下的 interrupted runtime、其他生命周期操作占用，
+以及不允许恢复的 DHCP 阶段都会中断连续观测，保留已用次数。
 
 租约读取或坏行不决定网关生命周期状态。Status 保留可确认的 boot、进程和 runtime
 结论，通过 `devices_error` 单独报告设备观测不完整；可解析的租约继续返回，数量不再

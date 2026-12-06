@@ -24,24 +24,123 @@ const (
 )
 
 type mihomoRecoveryController struct {
-	mu              sync.Mutex
-	state           string
-	reason          string
-	error           string
+	mu    sync.Mutex
+	store *Store
+	now   func() time.Time
+
+	status          MihomoRecoveryStatus
+	budget          mihomoRecoveryBudget
 	refusedCount    int
 	healthyCount    int
-	attempted       bool
 	operationActive bool
+	manual          bool
+	stoppedAt       time.Time
+	observedAbsent  bool
 }
 
-func newMihomoRecoveryController() *mihomoRecoveryController {
-	return &mihomoRecoveryController{state: mihomoRecoveryIdle}
+func newMihomoRecoveryController(store *Store) *mihomoRecoveryController {
+	return &mihomoRecoveryController{store: store, now: time.Now, status: MihomoRecoveryStatus{State: mihomoRecoveryIdle}}
 }
 
 func (c *mihomoRecoveryController) snapshot() MihomoRecoveryStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return MihomoRecoveryStatus{State: c.state, Reason: c.reason, Error: c.error}
+	return c.status
+}
+
+func recoveryCooldown(attempts int) time.Duration {
+	switch attempts {
+	case 1:
+		return 10 * time.Second
+	case 2:
+		return 30 * time.Second
+	default:
+		return 0
+	}
+}
+
+// Legacy runtime states without a start time can only be identified in memory.
+func (c *mihomoRecoveryController) saveBudgetLocked(b mihomoRecoveryBudget) bool {
+	if c.store != nil && !c.budget.RuntimeStartedAt.IsZero() {
+		if err := c.store.saveMihomoRecoveryBudget(b); err != nil {
+			c.status = MihomoRecoveryStatus{State: mihomoRecoveryFailed, Error: err.Error()}
+			return false
+		}
+	}
+	return true
+}
+
+func (c *mihomoRecoveryController) resetLocked(startedAt time.Time) {
+	c.status = MihomoRecoveryStatus{State: mihomoRecoveryIdle}
+	c.budget = mihomoRecoveryBudget{RuntimeStartedAt: startedAt}
+	c.refusedCount = 0
+	c.healthyCount = 0
+	c.manual = false
+}
+
+// A failed stop may leave an active runtime for cleanup. Hold automatic
+// recovery until that runtime disappears or a new gateway takes its place.
+func (c *mihomoRecoveryController) cancelForStop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stoppedAt = c.now()
+	c.resetLocked(c.budget.RuntimeStartedAt)
+}
+
+func (c *mihomoRecoveryController) observeRuntime(status gateway.Status) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if status.RuntimeState == "none" {
+		if !c.observedAbsent && c.store != nil {
+			if err := c.store.saveMihomoRecoveryBudget(mihomoRecoveryBudget{}); err != nil {
+				c.status = MihomoRecoveryStatus{State: mihomoRecoveryFailed, Error: err.Error()}
+				return false
+			}
+		}
+		c.observedAbsent = true
+		c.resetLocked(time.Time{})
+		c.stoppedAt = time.Time{}
+		return false
+	}
+	c.observedAbsent = false
+	if status.StopRequested {
+		c.resetLocked(status.RuntimeStartedAt)
+		c.stoppedAt = c.now()
+		return false
+	}
+	if !c.stoppedAt.IsZero() {
+		// Stop can be accepted before the first status probe, or the helper
+		// can fail before it records the stop in runtime state.
+		if status.RuntimeStartedAt.Equal(c.budget.RuntimeStartedAt) ||
+			(c.budget.RuntimeStartedAt.IsZero() && !status.RuntimeStartedAt.After(c.stoppedAt)) {
+			return false
+		}
+		c.stoppedAt = time.Time{}
+	}
+	if !status.RuntimeStartedAt.Equal(c.budget.RuntimeStartedAt) {
+		// Restore only the budget of this exact gateway lifetime. A quick
+		// external stop/start can occur entirely between monitor ticks.
+		var saved mihomoRecoveryBudget
+		if c.store != nil {
+			var err error
+			saved, err = c.store.loadMihomoRecoveryBudget()
+			if err != nil {
+				c.status = MihomoRecoveryStatus{State: mihomoRecoveryFailed, Error: err.Error()}
+				return false
+			}
+		}
+		c.resetLocked(status.RuntimeStartedAt)
+		if saved.Attempts > 0 && saved.RuntimeStartedAt.Equal(status.RuntimeStartedAt) {
+			c.budget = saved
+			c.status.State = mihomoRecoveryRecovering
+			if saved.RetryAfter.IsZero() && saved.Attempts < mihomoRecoveryMaxAttempts {
+				// The service exited before the previous operation reported completion.
+				c.budget.RetryAfter = c.now().Add(recoveryCooldown(saved.Attempts))
+				c.saveBudgetLocked(c.budget)
+			}
+		}
+	}
+	return true
 }
 
 func (c *mihomoRecoveryController) observeHealthy() {
@@ -50,121 +149,101 @@ func (c *mihomoRecoveryController) observeHealthy() {
 	if c.operationActive {
 		return
 	}
-	if c.attempted {
+	c.refusedCount = 0
+	if c.budget.Attempts > 0 || c.manual {
 		c.healthyCount++
-		c.state = mihomoRecoveryRecovering
-		c.error = ""
 		if c.healthyCount < mihomoRecoveryHealthyConfirmations {
+			c.status.State = mihomoRecoveryRecovering
+			return
+		}
+		if !c.saveBudgetLocked(mihomoRecoveryBudget{}) {
 			return
 		}
 	}
-	c.state = mihomoRecoveryIdle
-	c.reason = ""
-	c.error = ""
-	c.refusedCount = 0
-	c.healthyCount = 0
-	c.attempted = false
+	c.resetLocked(c.budget.RuntimeStartedAt)
 }
 
 func (c *mihomoRecoveryController) observeUnknown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.operationActive {
-		return
-	}
-	// An unreadable or inapplicable sample proves neither recovery nor
-	// continued failure. Keep the one-attempt incident guard, while requiring
-	// future failure and health confirmations to be consecutive again.
 	c.healthyCount = 0
 	c.refusedCount = 0
 }
 
-func (c *mihomoRecoveryController) observeFailure(reason string) bool {
+// Called with the local lifecycle lock held after confirming the sample is current.
+func (c *mihomoRecoveryController) beginIfDue(reason string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.operationActive {
-		return false
-	}
 	c.healthyCount = 0
-	if c.attempted && c.state == mihomoRecoveryRecovering {
-		c.state = mihomoRecoveryFailed
-		c.reason = reason
-		c.error = "mihomo remained unhealthy after restart"
+	if !c.stoppedAt.IsZero() || c.operationActive || c.status.State == mihomoRecoveryFailed {
 		return false
 	}
-	if c.attempted || c.state == mihomoRecoveryFailed {
-		return false
-	}
-	if c.reason != reason {
-		c.reason = reason
+	if c.status.Reason != reason {
 		c.refusedCount = 0
 	}
-	c.state = mihomoRecoveryObserving
-	c.error = ""
-	if reason == mihomoFailureProcessMissing {
-		return true
+	c.status.Reason = reason
+	if c.budget.Attempts == 0 && !c.manual {
+		c.status.State = mihomoRecoveryObserving
 	}
 	if reason == mihomoFailureControllerRefused {
 		c.refusedCount++
-		return c.refusedCount >= 2
+		if c.refusedCount < 2 {
+			return false
+		}
 	}
-	return false
-}
-
-func (c *mihomoRecoveryController) begin(reason string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.attempted || c.state == mihomoRecoveryRecovering || c.state == mihomoRecoveryFailed {
+	if c.manual || c.budget.Attempts >= mihomoRecoveryMaxAttempts {
+		c.status.State = mihomoRecoveryFailed
+		if c.status.Error == "" {
+			c.status.Error = "mihomo remained unhealthy after restart"
+		}
 		return false
 	}
-	c.state = mihomoRecoveryRecovering
-	c.reason = reason
-	c.error = ""
-	c.attempted = true
-	c.healthyCount = 0
+	if c.now().Before(c.budget.RetryAfter) {
+		return false
+	}
+	c.budget.Attempts++
+	c.budget.RetryAfter = time.Time{}
+	if !c.saveBudgetLocked(c.budget) {
+		return false
+	}
 	c.operationActive = true
+	c.refusedCount = 0
+	c.status = MihomoRecoveryStatus{State: mihomoRecoveryRecovering, Reason: reason}
 	return true
 }
 
-func (c *mihomoRecoveryController) beginManual() {
+func (c *mihomoRecoveryController) beginManual(startedAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.state = mihomoRecoveryRecovering
-	c.error = ""
-	c.attempted = true
-	c.healthyCount = 0
+	if !startedAt.Equal(c.budget.RuntimeStartedAt) {
+		c.resetLocked(startedAt)
+	}
+	c.manual = true
 	c.operationActive = true
-}
-
-func (c *mihomoRecoveryController) finishAutomatic(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.operationActive = false
-	if err != nil {
-		c.state = mihomoRecoveryFailed
-		c.error = err.Error()
-		return
-	}
-	// The command completing is not proof that the controller is healthy. Keep
-	// the incident in recovery until a fresh status observation confirms it;
-	// otherwise observeFailure exposes the manual fallback without retrying.
-	c.state = mihomoRecoveryRecovering
-	c.error = ""
-}
-
-func (c *mihomoRecoveryController) finishManual(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.operationActive = false
-	c.attempted = true
 	c.refusedCount = 0
-	if err != nil {
-		c.state = mihomoRecoveryFailed
-		c.error = err.Error()
-		return
+	c.healthyCount = 0
+	c.status.State = mihomoRecoveryRecovering
+	c.status.Error = ""
+}
+
+func (c *mihomoRecoveryController) finish(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.operationActive = false
+	if !c.manual && c.budget.Attempts < mihomoRecoveryMaxAttempts {
+		c.budget.RetryAfter = c.now().Add(recoveryCooldown(c.budget.Attempts))
+		if !c.saveBudgetLocked(c.budget) {
+			return
+		}
 	}
-	c.state = mihomoRecoveryRecovering
-	c.error = ""
+	// A successful command still needs two fresh healthy observations.
+	c.status.State = mihomoRecoveryRecovering
+	if err != nil {
+		c.status.Error = err.Error()
+		if c.manual || c.budget.Attempts >= mihomoRecoveryMaxAttempts {
+			c.status.State = mihomoRecoveryFailed
+		}
+	}
 }
 
 func (s *Server) monitorMihomoRecovery(ctx context.Context) {
@@ -191,49 +270,58 @@ func (s *Server) evaluateMihomoRecovery(ctx context.Context) {
 		s.mihomoRecovery.observeUnknown()
 		return
 	}
+	activity := s.gatewayActivity.snapshot()
 	status, err := s.gatewayStatus(ctx, cfg)
-	if err != nil || status.RuntimeState != "active" {
+	if err != nil || (status.RuntimeState != "active" && status.RuntimeState != "none") {
 		s.mihomoRecovery.observeUnknown()
 		return
 	}
-
-	reason := mihomoFailureReason(status)
-	if reason == "" {
-		s.mihomoRecovery.observeHealthy()
+	// Keep slow status probes outside the local lifecycle lock so users can
+	// stop during a probe. Discard a sample that overlapped a lifecycle action.
+	if !s.lifecycleMu.TryLock() {
+		s.mihomoRecovery.observeUnknown()
 		return
 	}
-	// Close the observation-to-action race with an external omg lifecycle
-	// command. The Manager lock remains the final guard if another operation
-	// starts after this advisory check.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.lifecycleMu.Unlock()
+		}
+	}()
+	if activity.known || s.gatewayActivity.snapshot().generation != activity.generation {
+		s.mihomoRecovery.observeUnknown()
+		return
+	}
 	if busy, err := gateway.LifecycleOperationInProgress(cfg); err != nil || busy {
 		s.mihomoRecovery.observeUnknown()
 		return
 	}
-
+	if !s.mihomoRecovery.observeRuntime(status) {
+		return
+	}
 	recovery, err := s.store.Recovery()
 	if err != nil || !mihomoRecoveryStageAllowed(cfg.Gateway.Mode, recovery.Stage) {
 		s.mihomoRecovery.observeUnknown()
 		return
 	}
-	if !s.mihomoRecovery.observeFailure(reason) {
+	reason := mihomoFailureReason(status)
+	if reason == "" {
+		s.mihomoRecovery.observeHealthy()
 		return
 	}
-	if !s.lifecycleMu.TryLock() {
-		return
-	}
-	if !s.mihomoRecovery.begin(reason) {
-		s.lifecycleMu.Unlock()
+	if !s.mihomoRecovery.beginIfDue(reason) {
 		return
 	}
 
 	op := newOperation("auto-restart-mihomo-"+randomToken(8), "restart-mihomo")
 	if err := s.store.CreateOperation(op); err != nil {
-		s.lifecycleMu.Unlock()
-		s.mihomoRecovery.finishAutomatic(err)
+		s.mihomoRecovery.finish(err)
 		return
 	}
 	s.gatewayActivity.update(op)
-	go s.runOperationLocked(op, cfg.Gateway.Mode, recovery, nil, s.mihomoRecovery.finishAutomatic)
+	handedOff = true
+	opCtx := gateway.WithExpectedRuntimeStart(context.Background(), status.RuntimeStartedAt)
+	go s.runOperationLocked(opCtx, op, cfg.Gateway.Mode, recovery, nil, s.mihomoRecovery.finish)
 }
 
 func mihomoFailureReason(status gateway.Status) string {
