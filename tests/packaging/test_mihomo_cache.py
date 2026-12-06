@@ -19,14 +19,38 @@ PIN = 'ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216'
 FAKE_GO = r'''
 import json, os, pathlib, sys
 args = sys.argv[1:]
+module = 'github.com/metacubex/sing-tun'
+version = 'v0.4.28'
 if args[0] == 'env':
     values = {k: os.environ.get(k, '') for k in args[2:]}
     values['GOVERSION'] = os.environ.get('FAKE_GO_VERSION', 'go1.25.3')
     print(json.dumps(values))
-else:
+elif args[:2] == ['mod', 'download']:
+    assert args[2:] == [module]
+elif args[:2] == ['list', '-m']:
+    assert args[-1] == module
+    if args[3] == '{{.Dir}}':
+        print(os.environ['SING_TUN_FIXTURE'])
+    else:
+        assert args[3] == '{{.Path}} {{.Version}} {{.Sum}}'
+        print(module, version, os.environ.get('MODULE_SUM', 'h1:fixture'))
+elif args[:2] == ['mod', 'verify']:
     with open(os.environ['CALLS'], 'a') as log:
-        log.write(args[0] + '\n')
+        log.write('verify\n')
+    sys.exit(int(os.environ.get('FAIL_VERIFY', '0')))
+elif args[:2] == ['mod', 'edit']:
+    assert args[2:] == [f'-replace={module}@{version}=./opensurge-sing-tun']
+    assert pathlib.Path('opensurge-sing-tun/source.txt').read_text() == 'validated\n'
+    pathlib.Path('replacement-set').touch()
+else:
+    assert pathlib.Path('replacement-set').exists()
+    dependency_test = args[0] == 'test' and module in args
+    with open(os.environ['CALLS'], 'a') as log:
+        log.write(('dependency-test' if dependency_test else args[0]) + '\n')
     assert pathlib.Path('source.txt').read_text() == 'after\n'
+    if dependency_test:
+        assert args[args.index('-run') + 1] == '^TestOpenSurgePacketValidation'
+        sys.exit(int(os.environ.get('FAIL_DEPENDENCY_TEST', '0')))
     if args[0] == 'test':
         assert pathlib.Path('config/opensurge_ipv6_test.go').exists()
         sys.exit(int(os.environ.get('FAIL_TEST', '0')))
@@ -56,11 +80,17 @@ class MihomoCache(unittest.TestCase):
         (patchdir / 'overlay/listener').mkdir()
         self.patch = patchdir / '0001-opensurge-packet-listener.patch'
         self.patch.write_text('--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-before\n+after\n')
+        self.dependency_patch = patchdir / '0002-sing-tun-validate-packet-input.patch'
+        self.dependency_patch.write_text('--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-before\n+validated\n')
+        self.sing_tun = self.root / 'cached sing-tun'
+        self.sing_tun.mkdir()
+        (self.sing_tun / 'source.txt').write_text('before\n')
         self.overlay = patchdir / 'overlay/config/opensurge_ipv6_test.go'
         self.overlay.write_text('// fixture test\n')
         self.source = self.root / 'source'
         (self.source / 'config').mkdir(parents=True)
         (self.source / 'source.txt').write_text('before\n')
+        (self.source / 'go.sum').write_text('github.com/metacubex/sing-tun v0.4.28 h1:fixture\n')
         self.archive = self.root / 'source.tar.gz'
         self.pin_archive(PIN)
         self.go = self.root / 'go'
@@ -69,12 +99,13 @@ class MihomoCache(unittest.TestCase):
         self.cache = self.root / 'cache'
         self.output = self.root / 'output/mihomo'
         self.calls = self.root / 'calls'
-        self.env = dict(os.environ, GO_BIN=str(self.go), CALLS=str(self.calls),
+        self.env = dict(os.environ, GO_BIN=str(self.go), CALLS=str(self.calls), SING_TUN_FIXTURE=str(self.sing_tun),
                         OPENSURGE_MIHOMO_SOURCE_ARCHIVE=str(self.archive),
                         OPENSURGE_MIHOMO_OUTPUT=str(self.output),
                         OPENSURGE_MIHOMO_CACHE_DIR=str(self.cache),
                         OPENSURGE_MIHOMO_ARCH='arm64', GOFLAGS='', LC_ALL='C')
-        for key in ('BASH_ENV', 'ENV', 'FAIL_TEST', 'FAIL_BUILD', 'MUTATE_INPUT'):
+        for key in ('BASH_ENV', 'ENV', 'FAIL_TEST', 'FAIL_DEPENDENCY_TEST', 'FAIL_VERIFY',
+                    'MODULE_SUM', 'FAIL_BUILD', 'MUTATE_INPUT'):
             self.env.pop(key, None)
 
     def pin_archive(self, old):
@@ -98,7 +129,8 @@ class MihomoCache(unittest.TestCase):
         destination = self.root / 'another-staging/mihomo'
         result = self.run_build(OPENSURGE_MIHOMO_OUTPUT=str(destination))
         self.assertIn('Reused verified mihomo cache', result)
-        self.assertEqual(self.calls.read_text().splitlines(), ['test', 'build'])
+        self.assertEqual(self.calls.read_text().splitlines(), ['verify', 'dependency-test', 'test', 'build'])
+        self.assertEqual((self.sing_tun / 'source.txt').read_text(), 'before\n')
         self.assertEqual(destination.read_bytes(), original)
         self.assertTrue(os.access(destination, os.X_OK))
 
@@ -148,7 +180,7 @@ class MihomoCache(unittest.TestCase):
 
     def test_changed_patch_overlay_and_builder_invalidate(self):
         self.run_build()
-        for count, path in enumerate([self.patch, self.overlay, self.builder], 2):
+        for count, path in enumerate([self.patch, self.dependency_patch, self.overlay, self.builder], 2):
             with path.open('a') as file:
                 file.write('\n')
             self.run_build()
@@ -217,8 +249,13 @@ class MihomoCache(unittest.TestCase):
             self.run_build()
             self.assertEqual(self.builds(), count)
 
-    def test_failed_test_or_build_never_publishes(self):
-        for env in ({'FAIL_TEST': '2'}, {'FAIL_BUILD': '1'}):
+    def test_module_checksum_disagreement_prevents_build(self):
+        self.assertIn('pinned version and checksum', self.run_build(expected=1, MODULE_SUM='h1:different'))
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.cache.glob('*/manifest.json')))
+
+    def test_failed_verification_test_or_build_never_publishes(self):
+        for env in ({'FAIL_VERIFY': '2'}, {'FAIL_DEPENDENCY_TEST': '2'}, {'FAIL_TEST': '2'}, {'FAIL_BUILD': '1'}):
             self.run_build(expected=2, **env)
             self.assertFalse(self.output.exists())
             self.assertFalse(list(self.cache.glob('*/manifest.json')))

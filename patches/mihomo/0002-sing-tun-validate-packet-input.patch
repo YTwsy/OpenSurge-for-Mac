@@ -1,0 +1,227 @@
+Adapted from SagerNet/sing-tun commit 0bdadeb4c934e423ed5ca5b4b7bbd0e1bdb1049f
+for MetaCubeX/sing-tun v0.4.28. Apply at the dependency module root.
+
+--- a/stack_mixed.go
++++ b/stack_mixed.go
+@@ -78,7 +78,7 @@
+ 			}
+ 			m.logger.Error(E.Cause(err, "read packet"))
+ 		}
+-		if n < header.IPv4MinimumSize {
++		if n-PacketOffset < header.IPv4MinimumSize {
+ 			continue
+ 		}
+ 		rawPacket := packetBuffer[:n]
+@@ -199,14 +199,14 @@
+ 			err = E.New("ip: invalid IPv4 packet")
+ 			break
+ 		}
+-		writeBack, err = m.processIPv4(ipHdr)
++		writeBack, err = m.processIPv4(ipHdr[:ipHdr.TotalLength()])
+ 	case header.IPv6Version:
+ 		ipHdr := header.IPv6(packet)
+ 		if !ipHdr.IsValid(len(packet)) {
+ 			err = E.New("ip: invalid IPv6 packet")
+ 			break
+ 		}
+-		writeBack, err = m.processIPv6(ipHdr)
++		writeBack, err = m.processIPv6(ipHdr[:header.IPv6MinimumSize+int(ipHdr.PayloadLength())])
+ 	default:
+ 		err = E.New("ip: unknown version: ", ipVersion)
+ 	}
+--- a/stack_system.go
++++ b/stack_system.go
+@@ -206,7 +206,7 @@
+ 			}
+ 			s.logger.Error(E.Cause(err, "read packet"))
+ 		}
+-		if n < header.IPv4MinimumSize {
++		if n-PacketOffset < header.IPv4MinimumSize {
+ 			continue
+ 		}
+ 		rawPacket := packetBuffer[:n]
+@@ -327,14 +327,14 @@
+ 			err = E.New("ip: invalid IPv4 packet")
+ 			break
+ 		}
+-		writeBack, err = s.processIPv4(ipHdr)
++		writeBack, err = s.processIPv4(ipHdr[:ipHdr.TotalLength()])
+ 	case header.IPv6Version:
+ 		ipHdr := header.IPv6(packet)
+ 		if !ipHdr.IsValid(len(packet)) {
+ 			err = E.New("ip: invalid IPv6 packet")
+ 			break
+ 		}
+-		writeBack, err = s.processIPv6(ipHdr)
++		writeBack, err = s.processIPv6(ipHdr[:header.IPv6MinimumSize+int(ipHdr.PayloadLength())])
+ 	default:
+ 		err = E.New("ip: unknown version: ", ipVersion)
+ 	}
+@@ -411,8 +411,28 @@
+ 	return
+ }
+ 
++// The system transport handlers operate on complete datagrams; they do not
++// perform IPv4 reassembly. Mixed also uses these handlers for TCP and ICMP.
++func isIPv4Fragment(ipHdr header.IPv4) bool {
++	return ipHdr.More() || ipHdr.FragmentOffset() != 0
++}
++
++func validTCPHeader(tcpHdr header.TCP) bool {
++	if len(tcpHdr) < header.TCPMinimumSize {
++		return false
++	}
++	headerLength := int(tcpHdr.DataOffset())
++	return headerLength >= header.TCPMinimumSize && headerLength <= len(tcpHdr)
++}
++
+ func (s *System) processIPv4TCP(ipHdr header.IPv4, tcpHdr header.TCP) (bool, error) {
+ 	if s.tcpNat4 == nil {
++		return false, nil
++	}
++	if isIPv4Fragment(ipHdr) {
++		return false, nil
++	}
++	if !validTCPHeader(tcpHdr) {
+ 		return false, nil
+ 	}
+ 	source := netip.AddrPortFrom(ipHdr.SourceAddr(), tcpHdr.SourcePort())
+@@ -500,6 +520,9 @@
+ 	if s.tcpNat6 == nil {
+ 		return false, nil
+ 	}
++	if !validTCPHeader(tcpHdr) {
++		return false, nil
++	}
+ 	source := netip.AddrPortFrom(ipHdr.SourceAddr(), tcpHdr.SourcePort())
+ 	destination := netip.AddrPortFrom(ipHdr.DestinationAddr(), tcpHdr.DestinationPort())
+ 	if !destination.Addr().IsGlobalUnicast() {
+@@ -657,11 +680,8 @@
+ }
+ 
+ func (s *System) processIPv4UDP(ipHdr header.IPv4, udpHdr header.UDP) error {
+-	if ipHdr.Flags()&header.IPv4FlagMoreFragments != 0 {
+-		return E.New("ipv4: fragment dropped")
+-	}
+-	if ipHdr.FragmentOffset() != 0 {
+-		return E.New("ipv4: udp: fragment dropped")
++	if isIPv4Fragment(ipHdr) || len(udpHdr) < header.UDPMinimumSize {
++		return nil
+ 	}
+ 	source := netip.AddrPortFrom(ipHdr.SourceAddr(), udpHdr.SourcePort())
+ 	destination := netip.AddrPortFrom(ipHdr.DestinationAddr(), udpHdr.DestinationPort())
+@@ -692,6 +712,9 @@
+ }
+ 
+ func (s *System) processIPv6UDP(ipHdr header.IPv6, udpHdr header.UDP) error {
++	if len(udpHdr) < header.UDPMinimumSize {
++		return nil
++	}
+ 	source := netip.AddrPortFrom(ipHdr.SourceAddr(), udpHdr.SourcePort())
+ 	destination := netip.AddrPortFrom(ipHdr.DestinationAddr(), udpHdr.DestinationPort())
+ 	if !destination.Addr().IsGlobalUnicast() {
+@@ -721,6 +744,9 @@
+ }
+ 
+ func (s *System) processIPv4ICMP(ipHdr header.IPv4, icmpHdr header.ICMPv4) (bool, error) {
++	if isIPv4Fragment(ipHdr) || len(icmpHdr) < header.ICMPv4MinimumSize {
++		return false, nil
++	}
+ 	if icmpHdr.Type() != header.ICMPv4Echo || icmpHdr.Code() != 0 {
+ 		return false, nil
+ 	}
+@@ -794,6 +820,9 @@
+ }
+ 
+ func (s *System) processIPv6ICMP(ipHdr header.IPv6, icmpHdr header.ICMPv6) (bool, error) {
++	if len(icmpHdr) < header.ICMPv6MinimumSize {
++		return false, nil
++	}
+ 	if icmpHdr.Type() != header.ICMPv6EchoRequest || icmpHdr.Code() != 0 {
+ 		return false, nil
+ 	}
+--- /dev/null
++++ b/stack_opensurge_validation_test.go
+@@ -0,0 +1,82 @@
++package tun
++
++import (
++	"net/netip"
++	"testing"
++
++	"github.com/metacubex/sing-tun/internal/gtcpip/header"
++)
++
++func TestOpenSurgePacketValidationTCPHeader(t *testing.T) {
++	for _, tc := range []struct {
++		size   int
++		offset uint8
++		want   bool
++	}{
++		{0, 0, false},
++		{4, 0, false},
++		{12, 0, false},
++		{19, 0, false},
++		{20, 16, false},
++		{20, 24, false},
++		{20, 20, true},
++		{24, 24, true},
++		{64, 60, true},
++	} {
++		hdr := make(header.TCP, tc.size)
++		if len(hdr) >= header.TCPMinimumSize {
++			hdr.SetDataOffset(tc.offset)
++		}
++		if got := validTCPHeader(hdr); got != tc.want {
++			t.Errorf("size=%d offset=%d: valid=%t, want %t", tc.size, tc.offset, got, tc.want)
++		}
++	}
++}
++
++func TestOpenSurgePacketValidationIPv4Fragment(t *testing.T) {
++	hdr := make(header.IPv4, header.IPv4MinimumSize)
++	for _, tc := range []struct {
++		flags  uint8
++		offset uint16
++		want   bool
++	}{
++		{header.IPv4FlagMoreFragments, 0, true},
++		{header.IPv4FlagMoreFragments, 8, true},
++		{0, 8, true},
++		{header.IPv4FlagDontFragment, 0, false},
++		{0, 0, false},
++	} {
++		hdr.SetFlagsFragmentOffset(tc.flags, tc.offset)
++		if got := isIPv4Fragment(hdr); got != tc.want {
++			t.Errorf("flags=%d offset=%d: fragment=%t, want %t", tc.flags, tc.offset, got, tc.want)
++		}
++	}
++}
++
++func TestOpenSurgePacketValidationIPv4TCPRewrite(t *testing.T) {
++	local := netip.MustParseAddr("192.0.2.1")
++	client := netip.MustParseAddr("192.0.2.2")
++	stack := &System{inet4LoopbackAddress: []netip.Addr{local}, tcpNat4: &TCPNat{}}
++	packet := make(header.IPv4, header.IPv4MinimumSize+header.TCPMinimumSize)
++	packet.Encode(&header.IPv4Fields{
++		TotalLength: uint16(len(packet)), TTL: 64,
++		Protocol: uint8(header.TCPProtocolNumber), SrcAddr: client, DstAddr: local,
++	})
++	segment := header.TCP(packet.Payload())
++	segment.Encode(&header.TCPFields{
++		SrcPort: 49152, DstPort: 80, DataOffset: header.TCPMinimumSize,
++		Flags: header.TCPFlagSyn, WindowSize: 8192,
++	})
++	segment.SetChecksum(^segment.CalculateChecksum(header.PseudoHeaderChecksum(
++		header.TCPProtocolNumber, packet.SourceAddressSlice(), packet.DestinationAddressSlice(), uint16(len(segment)),
++	)))
++	packet.SetChecksum(^packet.CalculateChecksum())
++
++	if !stack.processPacket(packet) {
++		t.Fatal("complete TCP segment was not returned to the TUN")
++	}
++	if packet.SourceAddr() != local || packet.DestinationAddr() != client ||
++		segment.SourcePort() != 49152 || segment.DestinationPort() != 80 {
++		t.Fatal("loopback rewrite changed the wrong endpoint")
++	}
++}
