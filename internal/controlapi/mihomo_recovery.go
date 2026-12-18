@@ -306,6 +306,12 @@ func (s *Server) evaluateMihomoRecovery(ctx context.Context) {
 	}
 	reason := mihomoFailureReason(status)
 	if reason == "" {
+		// A live process alone does not confirm recovery. A failed probe or a
+		// disabled TUN must neither trigger restarts nor replenish the budget.
+		if status.MihomoError != "" || status.TUNError != "" || (cfg.Transparent.TUNEnabled() && status.TUN != "ready") {
+			s.mihomoRecovery.observeUnknown()
+			return
+		}
 		s.mihomoRecovery.observeHealthy()
 		return
 	}

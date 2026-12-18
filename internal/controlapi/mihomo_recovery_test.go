@@ -49,6 +49,7 @@ func TestAutoMihomoRecoveryBackoffPerIncident(t *testing.T) {
 		t.Fatalf("exhausted recovery=%#v", got)
 	}
 	status.Mihomo = "running (test)"
+	status.TUN = "ready"
 	check(time.Second, 3)
 	if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryRecovering {
 		t.Fatalf("first healthy sample=%#v", got)
@@ -56,6 +57,55 @@ func TestAutoMihomoRecoveryBackoffPerIncident(t *testing.T) {
 	check(5*time.Second, 3)
 	status.Mihomo = "stopped"
 	check(5*time.Second, 4)
+}
+
+func TestAutoMihomoRecoveryDoesNotRearmOnPartialStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, versionErr, tun, tunErr string
+	}{
+		{"version timed out", "context deadline exceeded", "ready", ""},
+		{"configs timed out", "", "unknown", "context deadline exceeded"},
+		{"both timed out", "context deadline exceeded", "unknown", "context deadline exceeded"},
+		{"disabled TUN", "", "failed", "mihomo runtime config reports TUN disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTestServer(t)
+			if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryGatewayActive, Required: true}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			server.mihomoRecovery.now = func() time.Time { return now }
+			status := gateway.Status{RuntimeState: "active", RuntimeStartedAt: now, Mihomo: "stopped"}
+			server.gatewayStatus = func(context.Context, config.Config) (gateway.Status, error) { return status, nil }
+			runner := &countingActionRunner{}
+			server.runner = runner
+			poll := func() {
+				now = now.Add(time.Minute)
+				server.evaluateMihomoRecovery(t.Context())
+				server.lifecycleMu.Lock()
+				server.lifecycleMu.Unlock()
+			}
+			for range 4 {
+				poll()
+			}
+			if runner.Count() != 3 || server.mihomoRecovery.snapshot().State != mihomoRecoveryFailed {
+				t.Fatal("expected exhausted recovery budget")
+			}
+			status.Mihomo, status.MihomoError = "running", tc.versionErr
+			status.TUN, status.TUNError = tc.tun, tc.tunErr
+			poll()
+			poll()
+			if got := server.mihomoRecovery.snapshot(); got.State != mihomoRecoveryFailed {
+				t.Fatalf("partial status cleared the failure: %#v", got)
+			}
+			status.Mihomo, status.MihomoError = "stopped", ""
+			status.TUN, status.TUNError = "stopped", ""
+			poll()
+			if got := runner.Count(); got != 3 {
+				t.Fatalf("restarted %d times without a confirmed recovery", got)
+			}
+		})
+	}
 }
 
 func TestAutoMihomoRecoveryObservationErrorsDoNotResetIncident(t *testing.T) {
