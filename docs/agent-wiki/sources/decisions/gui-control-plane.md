@@ -119,11 +119,22 @@ Desired 网络配置默认把 `dns.upstream` 显示为 `127.0.0.1#1053`，形成
 路径。`1.1.1.1` 只作为显式调试预设；TUN 的 `dns-hijack any:53` 仍可能捕获该查询，
 因此 UI 不把它描述为可靠的直连或 TUN bypass。
 
-上游 DNS、`transparent.mode` 与 `mihomo.store_fake_ip` 位于默认折叠的“高级 Mihomo /
-DNS 设置”。`store_fake_ip` 对新配置和缺少该字段的旧配置默认开启，并生成
+上游 DNS、`transparent.mode`、`transparent.tun_stack` 与 `mihomo.store_fake_ip`
+位于默认折叠的“高级 Mihomo / DNS 设置”。`store_fake_ip` 对新配置和缺少该字段的旧配置默认开启，并生成
 `profile.store-fake-ip: true`；旧 schema-v1 客户端省略该字段时，Control API 必须保留
 现值，不能静默关闭。关闭开关只影响后续运行配置，不会清除已经保存的映射。缓存清理应
 作为独立显式动作，不能与 `fake-ip-filter` 或持久化开关混为一谈。
+
+TUN 协议栈选择器提供 `mixed`（默认、推荐）和 `gvisor`。只有已保存 `system` 时才额外展示
+该选项。编辑中的选择、配置接口返回的已保存值和 overview 回读的运行栈分开显示。
+运行栈未知时显示“运行栈未确认”，旧服务未返回配置字段时禁用选择器且不补写。
+关闭 TUN 会锁定选择器并保留原值。网关必须已确认停止，且没有阻塞配置的 DHCP 恢复阶段，
+才能改栈。保存后由操作者重新启动。字段契约见 [Control API](../control-api.md#tun-协议栈)。
+
+连通性页在 Mihomo 自动恢复失败且 TUN 未关闭时，除“恢复 Mihomo”外提供
+“查看 TUN 协议栈设置”。后者导航到 `/network#tun-stack`，展开并定位到设置，即使
+表单锁定也可以阅读中断提示与恢复步骤。导航不停止网关、不写配置、不执行重试。
+“恢复 Mihomo”仍使用当前已应用的配置。故障本身不能确定协议栈是原因。
 
 Desired 网络配置同时提供 `local_system_proxy.enabled`。文案必须说明 SafeDNS、DNS
 Proxy/内容过滤等已知用途、只覆盖遵循系统代理的 Mac 应用、不替代 TUN、不影响下游设备，

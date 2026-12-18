@@ -7,8 +7,9 @@ import { Mode, PageHeader, SectionTitle } from '../components/Common'
 import { NetworkModeDetail } from '../components/NetworkModeDetail'
 import type { OperationNotification } from '../components/OperationNotifications'
 import { ValidationSummary } from '../components/ValidationSummary'
+import { focusNetworkTarget, networkHashes } from '../networkNavigation'
 import { recoveryLabel } from '../status'
-import type { ControlConfig, DevicePolicyDocument, GatewayPlan, NetworkDefaults, NetworkInterfaceOption, Overview, PolicyDevice, PolicySet } from '../types'
+import type { ControlConfig, DevicePolicyDocument, GatewayPlan, GatewayStatus, NetworkDefaults, NetworkInterfaceOption, Overview, PolicyDevice, PolicySet, TunStack } from '../types'
 import { t } from '../i18n'
 
 const ipv4Pattern = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
@@ -54,8 +55,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   const [protectedIPv4Draft, setProtectedIPv4Draft] = useState('')
   const [expandedMode, setExpandedMode] = useState<NetworkMode | null>('same_wifi_dhcp')
   const [detailMode, setDetailMode] = useState<NetworkMode>('same_wifi_dhcp')
-  const gatewayControlRef = useRef<HTMLButtonElement>(null)
-  const gatewayControlFocused = useRef(false)
+  const navigationFocused = useRef(false)
   const [interfaceOptions, setInterfaceOptions] = useState<NetworkInterfaceOption[]>([])
   const [interfaceDiscoveryError, setInterfaceDiscoveryError] = useState(false)
   const [initialNetworkSetup, setInitialNetworkSetup] = useState(false)
@@ -76,7 +76,8 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   const gatewayStopped = overview?.status.gateway === 'stopped'
   const gatewayInterrupted = overview?.status.runtime_state === 'interrupted'
   const dhcpRuntimeDisabled = config?.gateway.mode === 'same_lan'
-  const configurationEditable = !busy && !networkDefaultsBusy && gatewayStopped && !recoveryBlocksConfig
+  const stoppedConfirmed = gatewayStopped && (!overview.presentation || (overview.presentation.state === 'stopped' && !overview.presentation.busy))
+  const configurationEditable = !busy && !networkDefaultsBusy && stoppedConfirmed && !recoveryBlocksConfig
   const planBlockersApply = ['idle', 'complete', 'complete_static', 'prepared', 'mac_static', 'router_dhcp_disabled_confirmed'].includes(current)
   const blockedByPlan = planBlockersApply && (plan?.blockers.length ?? 0) > 0
   const recoverySnapshot = overview?.recovery.network_snapshot
@@ -111,21 +112,10 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   }, [loadPlan])
 
   useEffect(() => {
-    const navigationTarget = window.location.hash
-    if (navigationTarget !== '#gateway-control' && navigationTarget !== '#gateway-control-bottom') {
-      gatewayControlFocused.current = false
-      return
-    }
-    if (!config || !planSettled || gatewayControlFocused.current || !gatewayControlRef.current) return
-    gatewayControlFocused.current = true
-    const control = gatewayControlRef.current
-    const reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (navigationTarget === '#gateway-control-bottom') {
-      window.scrollTo?.({ top: document.documentElement.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' })
-    } else {
-      control.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' })
-    }
-    if (!control.disabled) control.focus({ preventScroll: true })
+    if (!config || navigationFocused.current) return
+    // The advanced group precedes the network plan and can be read immediately.
+    if (!planSettled && window.location.hash !== networkHashes.tunStack) return
+    navigationFocused.current = focusNetworkTarget(window.location.hash)
   }, [config, planSettled])
 
   const selectMode = (mode: ControlConfig['gateway']['mode']) => setConfig(currentConfig => {
@@ -463,7 +453,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
           </fieldset>}
           <details className="mihomo-dns-advanced">
             <summary aria-label={t('高级 Mihomo / DNS 设置')}>
-              <span><strong>{t('高级 Mihomo / DNS 设置')}</strong><small>{t('fake-IP 映射、dnsmasq 上游与透明代理入口')}</small></span>
+              <span><strong>{t('高级 Mihomo / DNS 设置')}</strong><small>{t('TUN 协议栈、透明代理模式、fake-IP 映射与上游 DNS')}</small></span>
               <span className="mihomo-dns-advanced-status">{t(config.mihomo.store_fake_ip ? '映射已持久化' : '映射不持久化')} · {config.transparent.mode === 'tun' ? 'TUN' : t('透明代理关闭')}</span>
             </summary>
             <div className="mihomo-dns-advanced-grid">
@@ -481,6 +471,16 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
                   setConfig({ ...config, dns: { ...config.dns, ipv6: mode === 'tun' && config.dns.ipv6 }, transparent: { ...config.transparent, mode, tun_ipv6: mode === 'off' ? 'off' : config.transparent.tun_ipv6 }, local_system_proxy: { ...config.local_system_proxy, enabled: mode === 'tun' && config.local_system_proxy.enabled } })
                 }}><option value="off">{t('关闭（off）')}</option><option value="tun">mihomo TUN</option></Select>
               </ConfigField>
+              <TunStackField
+                stack={config.transparent.tun_stack}
+                saved={savedConfig?.transparent.tun_stack}
+                status={overview?.status}
+                enabled={config.transparent.mode === 'tun'}
+                editable={configurationEditable}
+                dhcpTakeover={config.gateway.mode === 'same_wifi_dhcp'}
+                recoveryRequired={recoveryBlocksConfig}
+                onChange={tun_stack => setConfig({ ...config, transparent: { ...config.transparent, tun_stack } })}
+              />
               <ConfigField label="Fake-IP 映射持久化" setting="mihomo.store_fake_ip" hint="生成 profile.store-fake-ip。开启后 mihomo 会在重启时恢复域名与 fake-IP 的映射，避免 cloudflared 等长驻进程继续使用已经失效的 198.18.x.x；不会保留既有 TCP/QUIC 连接。修改 fake-ip-filter 后，旧映射仍可能需要单独清理缓存。">
                 <ConfigSwitch
                   label="重启后保留 fake-IP 映射"
@@ -564,7 +564,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
           <strong>{t('上一次网关运行已中断')}</strong>
           <p>{t('此操作只清理上次开机留下的状态，不会停止本次开机的其他进程，也不会更改本次开机的 PF 或 IPv4 forwarding。')}</p>
         </div>
-        <button ref={gatewayControlRef} id="gateway-control" className="primary" type="button" disabled={busy || !overview} onClick={() => void cleanupInterruptedRuntime()}>{t(busy ? '正在安全清理…' : '安全清理旧状态')}</button>
+        <button id="gateway-control" className="primary" type="button" disabled={busy || !overview} onClick={() => void cleanupInterruptedRuntime()}>{t(busy ? '正在安全清理…' : '安全清理旧状态')}</button>
       </div>
       <div className="notice">{t('如果上次运行启用了系统代理协同，HTTP/HTTPS 会恢复为 OpenSurge 启动前保存的状态；接管期间的手动修改也会被该快照替换。')}</div>
     </section>}
@@ -576,7 +576,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
           <strong>{gatewayModeLabel(config.gateway.mode)}</strong>
           <p>{gatewayModeDescription(config)}</p>
         </div>
-        <button ref={gatewayControlRef} id="gateway-control" className={gatewayActive ? 'danger' : 'primary'} type="button" disabled={busy || !overview || (!gatewayActive && !gatewayStopped) || (!gatewayActive && configDirty)} onClick={() => void controlGateway(gatewayActive ? 'stop' : 'start')}>{busy ? t('正在执行…') : gatewayActive ? t('停止{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) }) : t('启动{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) })}</button>
+        <button id="gateway-control" className={gatewayActive ? 'danger' : 'primary'} type="button" disabled={busy || !overview || (!gatewayActive && !gatewayStopped) || (!gatewayActive && configDirty)} onClick={() => void controlGateway(gatewayActive ? 'stop' : 'start')}>{busy ? t('正在执行…') : gatewayActive ? t('停止{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) }) : t('启动{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) })}</button>
       </div>
       {!gatewayActive && configDirty && <div className="notice warn">{t('网络配置有未保存的修改。保存后才能启动网关。')}</div>}
       {!gatewayActive && !gatewayStopped && <div className="notice warn">{t('当前网关状态无法确认；为避免重复启动，运行控制暂时不可用。')}</div>}
@@ -608,7 +608,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
               <strong>{t('局域网 DHCP 接管')}</strong>
               <p>{t('停止接管后，请按提示恢复路由器 DHCP 和 Mac 网络。')}</p>
             </div>
-            <button ref={gatewayControlRef} id="gateway-control" className="danger" type="button" disabled={busy} onClick={() => void advance()}>{t(busy ? '正在执行…' : '停止 OpenSurge')}</button>
+            <button id="gateway-control" className="danger" type="button" disabled={busy} onClick={() => void advance()}>{t(busy ? '正在执行…' : '停止 OpenSurge')}</button>
           </div>
           <details className="gateway-disclosure gateway-client-check" key={current}>
             <summary><strong>{t('下一步：检查设备接入')}</strong><span>{t(current === 'client_validated' ? '已检查' : current === 'client_validation_skipped' ? '未检查' : '可选')}</span></summary>
@@ -642,7 +642,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
         {current === 'router_dhcp_restored' && <div className="notice">{t('已经检测到 DHCP OFFER。你可以把 Mac 恢复为自动 DHCP，也可以保留当前静态 IPv4 后结束流程。')}</div>}
         {current === 'complete_static' && <div className="notice">{t('恢复流程已结束，Mac 仍使用静态 IPv4；路由器 DHCP 与其他客户端的自动获取能力没有在这条路径中验证。')}</div>}
         {!takeoverRunning && <div className="recovery-actions">
-          <button ref={gatewayControlRef} id="gateway-control" className="primary" disabled={busy || configDirty || blockedByPlan} onClick={() => void advance()}>{busy ? t('正在执行…') : actionLabel(current)}</button>
+          <button id="gateway-control" className="primary" disabled={busy || configDirty || blockedByPlan} onClick={() => void advance()}>{busy ? t('正在执行…') : actionLabel(current)}</button>
           {current === 'prepared' && <button className="danger" disabled={busy} onClick={() => void discardRecovery()}>{t('放弃恢复并销毁资料')}</button>}
           {(current === 'mac_static' || current === 'router_dhcp_disabled_confirmed') && <button className="danger" disabled={busy} onClick={() => void abandonTakeover()}>{t('放弃 DHCP 接管')}</button>}
           {current === 'gateway_stopped_waiting_router_dhcp' && <button className="danger" disabled={busy} onClick={() => void finishRecoveryManually()}>{t('跳过 OFFER 探测并恢复 Mac 自动 DHCP')}</button>}
@@ -899,8 +899,40 @@ function RouterDHCPGuide({ action, router, networkService }: { action: '关闭' 
 function isIPv4(value: string) { return ipv4Pattern.test(value) }
 function validMAC(value: string) { return /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value.trim()) }
 
-function ConfigField({ label, setting, hint, className = '', children }: { label: string; setting: string; hint: string; className?: string; children: ReactNode }) {
-  return <div className={`config-field ${className}`}><div className="config-field-title"><strong>{t(label)}</strong><code>{setting}</code></div>{children}<small>{t(hint)}</small></div>
+function TunStackField({ stack, saved, status, enabled, editable, dhcpTakeover, recoveryRequired, onChange }: {
+  stack?: TunStack
+  saved?: TunStack
+  status?: GatewayStatus
+  enabled: boolean
+  editable: boolean
+  dhcpTakeover: boolean
+  recoveryRequired: boolean
+  onChange: (stack: TunStack) => void
+}) {
+  const inactive = status?.gateway === 'stopped' || status?.runtime_state === 'interrupted' || status?.tun === 'disabled' || status?.tun === 'stopped'
+  const running = inactive ? t('TUN 未运行')
+    : status?.tun === 'ready' && status.tun_stack ? t('当前运行 {{stack}}', { stack: status.tun_stack })
+    : t('运行栈未确认')
+  const hint = !saved ? '当前后台服务未提供协议栈设置，请更新 OpenSurge 后重试。'
+    : !enabled ? '启用 TUN 后可选择协议栈。'
+    : status?.gateway === 'stopped' && recoveryRequired ? '请先在下方完成 DHCP 恢复，再选择协议栈、保存网络配置并重新接管。'
+    : status?.gateway === 'stopped' ? '选择协议栈并保存网络配置后，请在下方手动启动网关。'
+    : dhcpTakeover ? '请在下方停止网关并完成 DHCP 恢复，再选择协议栈、保存网络配置并重新接管。停止网关会中断现有连接。'
+    : '请在下方停止网关，再选择协议栈、保存网络配置并重新启动网关。停止网关会中断现有连接。'
+  return <ConfigField id="tun-stack" label="TUN 协议栈" setting="transparent.tun_stack" hint={hint}>
+    <Select aria-label={t('TUN 协议栈')} aria-describedby="tun-stack-status" value={stack ?? ''} disabled={!editable || !enabled || !saved} onChange={value => onChange(value as TunStack)}>
+      {!saved && <option value="" disabled>{t('未确认')}</option>}
+      <option value="mixed">{t('mixed（推荐）')}</option>
+      <option value="gvisor">gVisor</option>
+      {saved === 'system' && <option value="system">{t('system（已有配置）')}</option>}
+    </Select>
+    <small id="tun-stack-status" aria-live="polite">{t('已保存 {{saved}}', { saved: saved ?? t('未确认') })} · {running}</small>
+    {saved && enabled && <small>{t('mixed 由系统处理 TCP，使用 gVisor 处理 UDP。选用 gVisor 后，两者都由 gVisor 处理。')}</small>}
+  </ConfigField>
+}
+
+function ConfigField({ id, label, setting, hint, className = '', children }: { id?: string; label: string; setting: string; hint: string; className?: string; children: ReactNode }) {
+  return <div id={id} tabIndex={id ? -1 : undefined} className={`config-field ${className}`}><div className="config-field-title"><strong>{t(label)}</strong><code>{setting}</code></div>{children}<small>{t(hint)}</small></div>
 }
 
 function ConfigSwitch({ label, accessibleLabel = label, checked, disabled = false, disabledText, onChange }: { label: string; accessibleLabel?: string; checked: boolean; disabled?: boolean; disabledText?: string; onChange: (checked: boolean) => void }) {

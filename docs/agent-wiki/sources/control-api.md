@@ -160,6 +160,21 @@ Mac、路由器和受保护地址的建议池。同一条路径还挂在网络�
 `same_lan` 不运行 DHCP 服务，因此地址池与租期整组必须禁用并明确标记为运行时不使用；
 保留字段值只用于日后切换 topology，不能暗示当前模式会应用它们。
 
+### TUN 协议栈
+
+| 接口 | 字段与行为 |
+| --- | --- |
+| `GET /api/v1/config` | `transparent.tun_stack` 返回已保存的目标值。新配置和缺少该键的配置文件默认使用 `mixed`。 |
+| `PUT /api/v1/config` | 使用当前 `If-Match` 提交完整网络配置。显式指定时只接受小写 `mixed`、`gvisor`、`system`。旧客户端省略字段时保留原值。 |
+| `GET /api/v1/overview` | 可选的 `status.tun_stack` 仅在 `status.tun` 为 `ready` 且 Mihomo 报告可识别的栈时返回，统一为小写。缺失时不能从目标配置推断。 |
+
+即使 `transparent.mode` 为 `off`，PUT 显式提交空串或不支持的栈名也会返回
+`422 config_validation_failed`。已有网关运行记录时返回 `409 gateway_running`，即使
+Mihomo 已退出也须先完成停止或清理。仍需网络恢复时返回 `409 recovery_required`，
+仅准备过恢复卡的 `prepared` 阶段允许保存，保存后需重新准备。保存只更新持久配置，
+下次启动按该配置生成 `tun.stack`。运行时回读与 CLI 展示见
+[TUN 协议栈与运行状态](decisions/tun-mainline.md#tun-协议栈与运行状态)。
+
 ## 自定义 DNS 草稿
 
 - `GET /api/v1/custom-dns` 返回 `document`（`schema_version: 1`、`enabled`、`yaml`）、

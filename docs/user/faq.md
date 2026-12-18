@@ -34,6 +34,10 @@ checks end the incident. If all three attempts fail to restore service,
 gateway cancels pending retries. An interrupted runtime from a previous boot
 requires **Safely Clear Old State** and a complete gateway restart.
 
+With TUN enabled, **View TUN stack settings** is also available after
+automatic recovery fails. You can [switch the TUN stack manually](app-user-guide.md#switch-the-tun-stack-manually)
+to troubleshoot. A refused connection alone does not identify the stack as the cause.
+
 ## How can OpenSurge keep running while the MacBook lid is closed?
 
 Enable **合盖保持运行** (Keep Running with Lid Closed) in the menu bar panel or
