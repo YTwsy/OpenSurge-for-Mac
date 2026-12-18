@@ -1,5 +1,5 @@
 Adapted from SagerNet/sing-tun commit 0bdadeb4c934e423ed5ca5b4b7bbd0e1bdb1049f
-for MetaCubeX/sing-tun v0.4.28. Apply at the dependency module root.
+for MetaCubeX/sing-tun v0.4.30. Apply at the dependency module root.
 
 --- a/stack_mixed.go
 +++ b/stack_mixed.go

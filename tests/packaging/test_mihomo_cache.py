@@ -15,12 +15,12 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-PIN = 'ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216'
+PIN = 'd30a404516000f336457e2e06af3b810b9296795e8ec5ff108da38fbb18b5715'
 FAKE_GO = r'''
 import json, os, pathlib, sys
 args = sys.argv[1:]
 module = 'github.com/metacubex/sing-tun'
-version = 'v0.4.28'
+version = 'v0.4.30'
 if args[0] == 'env':
     values = {k: os.environ.get(k, '') for k in args[2:]}
     values['GOVERSION'] = os.environ.get('FAKE_GO_VERSION', 'go1.25.3')
@@ -90,7 +90,7 @@ class MihomoCache(unittest.TestCase):
         self.source = self.root / 'source'
         (self.source / 'config').mkdir(parents=True)
         (self.source / 'source.txt').write_text('before\n')
-        (self.source / 'go.sum').write_text('github.com/metacubex/sing-tun v0.4.28 h1:fixture\n')
+        (self.source / 'go.sum').write_text('github.com/metacubex/sing-tun v0.4.30 h1:fixture\n')
         self.archive = self.root / 'source.tar.gz'
         self.pin_archive(PIN)
         self.go = self.root / 'go'
