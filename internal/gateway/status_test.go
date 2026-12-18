@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,13 +117,21 @@ func TestDeriveIPv6TakeoverReflectsUserspacePacketPath(t *testing.T) {
 	}
 }
 
-func TestStatusDegradesWhenRunningMihomoReportsTUNDisabled(t *testing.T) {
+func TestStatusOnlyExposesTheActiveCoreStack(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			testStatusRuntimeStack(t, enabled)
+		})
+	}
+}
+
+func testStatusRuntimeStack(t *testing.T, enabled bool) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/version":
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.19.27", "meta": true})
 		case "/configs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tun": map[string]any{"enable": false, "device": "utun123"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"tun": map[string]any{"enable": enabled, "device": "utun123", "stack": "gVisor"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -147,7 +156,11 @@ func TestStatusDegradesWhenRunningMihomoReportsTUNDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.Gateway != "degraded" || status.TUN != "failed" || status.TUNInterface != "utun123" || status.TUNError == "" {
+	if enabled {
+		if status.TUN != "ready" || status.TUNStack != "gvisor" || !strings.Contains(status.Format(), "TUN: ready (utun123) [gvisor]") {
+			t.Fatalf("runtime differs from mixed preference: %#v", status)
+		}
+	} else if status.Gateway != "degraded" || status.TUN != "failed" || status.TUNStack != "" || status.TUNInterface != "utun123" || status.TUNError == "" {
 		t.Fatalf("status = %#v", status)
 	}
 }

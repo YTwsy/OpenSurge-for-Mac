@@ -73,6 +73,25 @@ func TestFetchTUNRuntimeState(t *testing.T) {
 	}
 }
 
+func TestFetchTUNRuntimeStack(t *testing.T) {
+	for _, tc := range []struct{ json, want string }{
+		{`{"enable":true,"stack":"gVisor"}`, "gvisor"},
+		{`{"enable":true,"stack":"Mixed"}`, "mixed"},
+		{`{"enable":true,"stack":"System"}`, "system"},
+		{`{"enable":false,"stack":"Mixed"}`, ""},
+		{`{"enable":true,"stack":"other"}`, ""},
+		{`{"enable":true}`, ""},
+	} {
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"tun":` + tc.json + `}`))}, nil
+		})}
+		state, err := fetchTUNRuntimeStateWithClient(t.Context(), config.Default(), client)
+		if err != nil || state.Stack != tc.want {
+			t.Fatalf("%s: got stack %q, err %v, want %q", tc.json, state.Stack, err, tc.want)
+		}
+	}
+}
+
 func TestFetchTUNRuntimeStateRejectsMissingState(t *testing.T) {
 	cfg := config.Default()
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {

@@ -23,6 +23,7 @@ type Version struct {
 
 type TUNRuntimeState struct {
 	Enabled       bool     `json:"enabled"`
+	Stack         string   `json:"stack,omitempty"`
 	Device        string   `json:"device,omitempty"`
 	IPv4Addresses []string `json:"ipv4_addresses,omitempty"`
 	IPv6Addresses []string `json:"ipv6_addresses,omitempty"`
@@ -31,6 +32,7 @@ type TUNRuntimeState struct {
 type runtimeConfigResponse struct {
 	TUN *struct {
 		Enable        bool     `json:"enable"`
+		Stack         string   `json:"stack"`
 		Device        string   `json:"device"`
 		IPv4Addresses []string `json:"inet4-address"`
 		IPv6Addresses []string `json:"inet6-address"`
@@ -329,8 +331,15 @@ func fetchTUNRuntimeStateWithClient(ctx context.Context, cfg config.Config, clie
 	if body.TUN == nil {
 		return TUNRuntimeState{}, fmt.Errorf("mihomo runtime config did not report TUN state")
 	}
+	// Mihomo returns Mixed, gVisor or System, even for the last failed
+	// listener. Never infer an active stack from a disabled TUN or the draft.
+	stack := strings.ToLower(body.TUN.Stack)
+	if !body.TUN.Enable || !config.ValidTUNStack(stack) {
+		stack = ""
+	}
 	return TUNRuntimeState{
 		Enabled:       body.TUN.Enable,
+		Stack:         stack,
 		Device:        body.TUN.Device,
 		IPv4Addresses: body.TUN.IPv4Addresses,
 		IPv6Addresses: body.TUN.IPv6Addresses,
