@@ -25,6 +25,7 @@ type Status struct {
 	Mihomo              string `json:"mihomo"`
 	MihomoError         string `json:"mihomo_error,omitempty"`
 	TUN                 string `json:"tun"`
+	TUNStack            string `json:"tun_stack,omitempty"`
 	TUNInterface        string `json:"tun_interface,omitempty"`
 	TUNError            string `json:"tun_error,omitempty"`
 	PFAnchor            string `json:"pf_anchor"`
@@ -63,6 +64,7 @@ func (m Manager) Status(ctx context.Context) (Status, error) {
 	mihomoStatus := "stopped"
 	mihomoError := ""
 	tunStatus := "disabled"
+	tunStack := ""
 	tunInterface := ""
 	tunError := ""
 	if m.cfg.Transparent.TUNEnabled() {
@@ -113,6 +115,7 @@ func (m Manager) Status(ctx context.Context) (Status, error) {
 						tunError = tunErr.Error()
 					case runtimeTUN.Enabled:
 						tunStatus = "ready"
+						tunStack = runtimeTUN.Stack
 						tunInterface = runtimeTUN.Device
 					default:
 						tunStatus = "failed"
@@ -171,6 +174,7 @@ func (m Manager) Status(ctx context.Context) (Status, error) {
 		Mihomo:              mihomoStatus,
 		MihomoError:         mihomoError,
 		TUN:                 tunStatus,
+		TUNStack:            tunStack,
 		TUNInterface:        tunInterface,
 		TUNError:            tunError,
 		PFAnchor:            pfStatus,
@@ -299,6 +303,9 @@ func (s Status) Format() string {
 	tunLabel := s.TUN
 	if s.TUNInterface != "" {
 		tunLabel += " (" + s.TUNInterface + ")"
+	}
+	if s.TUNStack != "" {
+		tunLabel += " [" + s.TUNStack + "]"
 	}
 	if s.TUNError != "" {
 		tunLabel += ": " + s.TUNError

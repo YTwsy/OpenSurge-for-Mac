@@ -411,6 +411,10 @@ func validSHA256Digest(value string) bool {
 	return true
 }
 
+func ValidTUNStack(stack string) bool {
+	return stack == "mixed" || stack == "gvisor" || stack == "system"
+}
+
 func validateTransparent(cfg TransparentConfig) error {
 	switch cfg.TUNIPv6 {
 	case TUNIPv6Off, TUNIPv6Auto, TUNIPv6Always:
@@ -435,12 +439,10 @@ func validateTransparent(cfg TransparentConfig) error {
 		if !strings.HasPrefix(cfg.TUNDevice, "utun") {
 			return fmt.Errorf("transparent.tun_device must start with utun on macOS")
 		}
-		switch cfg.TUNStack {
-		case "system", "gvisor", "mixed":
-			return nil
-		default:
+		if !ValidTUNStack(cfg.TUNStack) {
 			return fmt.Errorf("transparent.tun_stack must be system, gvisor, or mixed")
 		}
+		return nil
 	default:
 		return fmt.Errorf("transparent.mode must be off or tun")
 	}

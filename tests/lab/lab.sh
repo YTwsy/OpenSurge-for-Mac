@@ -36,6 +36,9 @@ HTTP3_CLIENT_BINARY="$STATE_DIR/opensurge-http3-probe-linux-arm64"
 HTTP3_CLIENT_GUEST=/usr/local/bin/opensurge-http3-probe
 EGRESS_ORIGIN_PORT="${OMG_LAB_TUN_EGRESS_ORIGIN_PORT:-19093}"
 EGRESS_PROXY_PORT="${OMG_LAB_TUN_EGRESS_PROXY_PORT:-19094}"
+TUN_PROBE_PORT="${OMG_LAB_TUN_PROBE_PORT:-19100}"
+TUN_STACK="${OMG_LAB_TUN_STACK:-mixed}"
+TUN_STACK_EVIDENCE=""
 EGRESS_PROVIDER_URL="http://127.0.0.1:$EGRESS_ORIGIN_PORT/tun-egress-provider.yaml"
 IPV6_DNS_FIXTURE_PORT="${OMG_LAB_IPV6_DNS_FIXTURE_PORT:-19095}"
 IPV6_HTTP3_FIXTURE_PORT="${OMG_LAB_IPV6_HTTP3_FIXTURE_PORT:-19096}"
@@ -52,6 +55,7 @@ TAILSCALE_DEVICE_POLICY_FILE="$STATE_DIR/tailscale-device-policy.json"
 TAILSCALE_SAFE_EVIDENCE="$STATE_DIR/tailscale-evidence.json"
 CONFIG_DNS_PORT=1053
 CONNECTION_REFRESH_TEST_HOST="connection-refresh.opensurge.test"
+TUN_DIRECT_TEST_HOST="tun-direct.opensurge.test"
 IPV6_TCP_TEST_HOST="ipv6-tcp.opensurge.test"
 IPV6_TCP_TEST_URL="http://$IPV6_TCP_TEST_HOST:$EGRESS_ORIGIN_PORT/ipv6-tcp"
 IPV6_UDP_TEST_HOST="ipv6-udp.opensurge.test"
@@ -360,6 +364,11 @@ write_config() {
   fi
 
   mkdir -p "$STATE_DIR"
+  TUN_STACK_EVIDENCE=""
+  if [[ "$transparent_mode" == tun ]]; then
+    TUN_STACK_EVIDENCE="$STATE_DIR/tun-stack.jsonl"
+    : >"$TUN_STACK_EVIDENCE"
+  fi
   sed \
 	  -e "s|__LAB_INTERFACE__|$(sed_escape "$iface")|g" \
 	  -e "s|__UPSTREAM_INTERFACE__|$(sed_escape "$upstream")|g" \
@@ -375,6 +384,7 @@ write_config() {
     -e "s|__DNS_UPSTREAM_LINE__|$(sed_escape "$dns_upstream_line")|g" \
     -e "s|__DNS_IPV6__|$(sed_escape "$dns_ipv6")|g" \
     -e "s|__TUN_IPV6__|$(sed_escape "$tun_ipv6")|g" \
+    -e "s|__TUN_STACK__|$TUN_STACK|g" \
     -e "s|__LOCAL_SYSTEM_DNS__|$([[ "$gateway_mode" == isolated_lan ]] && echo true || echo false)|g" \
     -e "s|__IPV6_SHARED_L2_READY__|$(sed_escape "$ipv6_shared_l2_ready")|g" \
     -e "s|__IPV6_PACKET_BROKER_BINARY__|$(sed_escape "$ipv6_packet_binary")|g" \
@@ -763,10 +773,24 @@ destroy_clients() {
   done
 }
 
+record_tun_stack() {
+  # status reads /configs with the configured controller credentials. Never
+  # persist the full controller response, credentials or process command line.
+  "$BINARY" status --config "$CONFIG" --format json |
+    python3 "$ROOT/tests/lab/tun_stack.py" "$TUN_STACK" "$1" "$STATE_DIR/state.json" "$TUN_STACK_EVIDENCE"
+}
+
+collect_tun_stack() {
+  if [[ -n "$TUN_STACK_EVIDENCE" && -s "$TUN_STACK_EVIDENCE" ]]; then
+    cp "$TUN_STACK_EVIDENCE" "$1/tun-stack.jsonl"
+  fi
+}
+
 collect_artifacts() {
   local artifact_dir client evidence
   artifact_dir="$ROOT/artifacts/lab/$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$artifact_dir"
+  collect_tun_stack "$artifact_dir"
   if [[ -n "$LAB_MIHOMO_BINARY_USED" ]]; then
     "$LAB_MIHOMO_BINARY_USED" -v >"$artifact_dir/mihomo-version.txt" 2>&1
     shasum -a 256 "$LAB_MIHOMO_BINARY_USED" >"$artifact_dir/mihomo.sha256"
@@ -816,6 +840,7 @@ collect_ipv6_real_artifacts() {
   local artifact_dir client evidence
   artifact_dir="$ROOT/artifacts/lab/$(date +%Y%m%d-%H%M%S)-ipv6-real"
   mkdir -p "$artifact_dir"
+  collect_tun_stack "$artifact_dir"
   for evidence in ipv6-real-status.json ipv6-real-egress.txt dnsmasq.conf; do
     cp "$STATE_DIR/$evidence" "$artifact_dir/$evidence" 2>/dev/null || true
   done
@@ -869,6 +894,7 @@ collect_tailscale_artifacts() {
   local artifact_dir client
   artifact_dir="$ROOT/artifacts/lab/$(date +%Y%m%d-%H%M%S)-tailscale"
   mkdir -p "$artifact_dir"
+  collect_tun_stack "$artifact_dir"
   cp "$TAILSCALE_SAFE_EVIDENCE" "$artifact_dir/tailscale-evidence.json"
   if [[ -f "$STATE_DIR/mihomo.yaml" ]]; then
     grep -E 'open-surge/tailscale|DOMAIN-SUFFIX,.*REJECT|IP-CIDR6?,.*REJECT' "$STATE_DIR/mihomo.yaml" \
@@ -1266,7 +1292,7 @@ start_egress_probe() {
     --upstream-interface "$(upstream_interface)" \
     --upstream-resolver "1.1.1.1:53" \
     --mapped-target "$CONNECTION_REFRESH_TEST_HOST:443" \
-    --mapped-upstream "127.0.0.1:$EGRESS_ORIGIN_PORT" \
+    --mapped-upstream "127.0.0.1:${1:-$EGRESS_ORIGIN_PORT}" \
     --provider-file "$EGRESS_PROVIDER" \
     --provider-path "/tun-egress-provider.yaml" \
     --log-dir "$STATE_DIR/egress" >"$log_file" 2>&1 &
@@ -1469,6 +1495,8 @@ start_ipv6_dns_fixture() {
     --port="$IPV6_DNS_FIXTURE_PORT" \
     --listen-address=127.0.0.1 \
     --bind-interfaces \
+    --address="/$TUN_DIRECT_TEST_HOST/127.0.0.1" \
+    --address="/$CONNECTION_REFRESH_TEST_HOST/192.0.2.123" \
     --address="/$IPV6_TCP_TEST_HOST/127.0.0.1" \
     --address="/$IPV6_UDP_TEST_HOST/127.0.0.1" \
     --address="/$IPV6_QUIC_TEST_HOST/127.0.0.1" \
@@ -2623,6 +2651,7 @@ run_device_policy_test() {
   egress_probe_started=1
   sudo -n "$BINARY" start --config "$CONFIG"
   gateway_started=1
+  record_tun_stack start
   start_control_api
   control_api_started=1
   limactl shell "$client_one" -- sudo /usr/local/bin/omg-lab-client renew "$LAN_IP"
@@ -2691,9 +2720,11 @@ run_device_policy_test() {
   write_device_block_rule "$client_one" "$client_two"
   "$BINARY" devices --config "$CONFIG" --format json >"$STATE_DIR/device-policies-reload-drift.json"
   assert_applied_policy_drift "$STATE_DIR/device-policies-reload-drift.json"
+  record_tun_stack before-reload
   sudo -n "$BINARY" reload --config "$CONFIG" --format json >"$STATE_DIR/device-policy-reload.json"
   grep -Fq '"command": "reload"' "$STATE_DIR/device-policy-reload.json"
   grep -Fq '"ok": true' "$STATE_DIR/device-policy-reload.json"
+  record_tun_stack after-reload
   "$BINARY" status --config "$CONFIG" --format json >"$STATE_DIR/device-policy-status-after-reload.json"
   grep -Fq '"gateway": "running"' "$STATE_DIR/device-policy-status-after-reload.json"
   "$BINARY" devices --config "$CONFIG" --format json >"$STATE_DIR/device-policies-after-reload.json"
@@ -2755,6 +2786,7 @@ run_device_policy_test() {
   wait_for_tun_udp_reject "192.168.51.102" "1.1.1.1" 443
 
   cp "$STATE_DIR/device-policy.applied.json" "$STATE_DIR/device-policy.applied.evidence.json"
+  record_tun_stack finish
   cp "$STATE_DIR/state.json" "$STATE_DIR/state.evidence.json"
   restore_client_control_dns
   stop_control_api
@@ -2805,6 +2837,13 @@ end
 end
 puts "IPv6 connection observation verified: #{owner}, #{packets.length} active packet connections"
 RUBY
+}
+
+run_tun_ipv4_probe() {
+  local client=$1 mode=$2 host=$3 port=$4 topology=$5
+  python3 "$ROOT/tests/lab/tun_probe.py" "$client" "$LAN_IP" "$(client_ipv4 "$client")" \
+    "$host" "$port" "$mode" "$TUN_PROBE_PORT" "$topology" "$STATE_DIR/state.json" \
+    | tee "$STATE_DIR/egress/tun-ipv4-$mode.json"
 }
 
 run_ipv6_userspace_test() {
@@ -2886,7 +2925,7 @@ run_ipv6_userspace_test() {
   }
   trap cleanup_test EXIT INT TERM
 
-  start_egress_probe
+  start_egress_probe "$TUN_PROBE_PORT"
   egress_probe_started=1
   start_http3_probe
   http3_probe_started=1
@@ -2896,6 +2935,7 @@ run_ipv6_userspace_test() {
   udp_proxy_started=1
   sudo -n "$BINARY" start --config "$CONFIG"
   gateway_started=1
+  record_tun_stack start
   control_api_started=1
   start_control_api
   rdnss="$(/sbin/ifconfig "$iface" | awk '/inet6 fe80:/ { split($2, value, "%"); print value[1]; exit }')"
@@ -3019,6 +3059,18 @@ run_ipv6_userspace_test() {
     >"$STATE_DIR/egress/http3-select-direct-restored.json"
   assert_ipv6_bpf_bidirectional
 
+  # Keep the CONNECT traffic after the HTTP/3 negative check above.
+  run_tun_ipv4_probe "$client_two" direct "$TUN_DIRECT_TEST_HOST" "$TUN_PROBE_PORT" "$topology"
+  if [[ -s "$STATE_DIR/egress/proxy.log" ]]; then
+    echo "IPv4 DIRECT probe unexpectedly used the CONNECT proxy" >&2
+    exit 1
+  fi
+  "$BINARY" device-policy-select --config "$CONFIG" --device "$client_two" --slot default --policy lab-http-only --format json >/dev/null
+  run_tun_ipv4_probe "$client_two" proxy "$CONNECTION_REFRESH_TEST_HOST" 443 "$topology"
+  grep -Fxq "CONNECT $CONNECTION_REFRESH_TEST_HOST:443" "$STATE_DIR/egress/proxy.log"
+  "$BINARY" device-policy-select --config "$CONFIG" --device "$client_two" --slot default --policy DIRECT --format json >/dev/null
+  record_tun_stack finish
+
   cp "$STATE_DIR/state.json" "$STATE_DIR/ipv6-state.evidence.json"
   broker_pid="$(sed -n 's/.*"pid_ipv6_packet": \([0-9][0-9]*\).*/\1/p' "$STATE_DIR/state.json" | head -1)"
   [[ -n "$broker_pid" ]] || { echo "IPv6 packet broker PID missing from runtime state" >&2; exit 1; }
@@ -3130,6 +3182,7 @@ run_ipv6_imported_egress_test() {
 
   sudo -n "$BINARY" start --config "$CONFIG"
   gateway_started=1
+  record_tun_stack start
   for client in $CLIENTS; do
     limactl shell "$client" -- sudo /usr/local/bin/omg-lab-client renew "$LAN_IP"
     limactl shell "$client" -- sudo /usr/local/bin/omg-lab-client renew6 "$LAN_IP"
@@ -3227,6 +3280,7 @@ run_ipv6_imported_egress_test() {
     echo "vm_public_ipv6_quic_carrier=passed"
   } >"$STATE_DIR/ipv6-real-egress.txt"
 
+  record_tun_stack finish
   restore_client_control_dns
   sudo -n "$BINARY" stop --config "$CONFIG"
   gateway_started=0
@@ -3498,6 +3552,7 @@ run_tailscale_test() {
   prepare_private_tailscale_mihomo_config
   sudo -n "$BINARY" start --config "$CONFIG"
   gateway_started=1
+  record_tun_stack start
   assert_private_tailscale_mihomo_config
   assert_managed_tun_routes
 
@@ -3543,6 +3598,7 @@ run_tailscale_test() {
   assert_tailscale_fixture_evidence
   "$BINARY" status --config "$CONFIG" >"$STATE_DIR/tailscale-gateway-running.txt"
 
+  record_tun_stack finish
   restore_client_control_dns
   sudo -n "$BINARY" stop --config "$CONFIG"
   gateway_started=0
@@ -3635,6 +3691,9 @@ run_test() {
     gateway_started=1
   fi
 
+  if [[ "$mode" == tun ]]; then
+    record_tun_stack start
+  fi
   if [[ "$LOCAL_ROUTING_TEST" == "true" ]]; then
     grep -Fq 'fake-ip-range6: fdfe:dcba:9876::/64' "$STATE_DIR/mihomo.yaml"
     grep -Fq 'AND,((IN-TYPE,TUN),(IN-NAME,DEFAULT-TUN),(SRC-IP-CIDR,fdfe:dcba:9877::1/128),(NETWORK,TCP)),open-surge/mac-mode-tcp' "$STATE_DIR/mihomo.yaml"
@@ -3644,7 +3703,9 @@ run_test() {
       exit 1
     fi
     assert_mac_system_dns
+    record_tun_stack before-restart
     sudo -n "$BINARY" restart-mihomo --config "$CONFIG"
+    record_tun_stack after-restart
     # Restart rotates the log and creates a new root-owned file. Keep private
     # modes while making this disposable Lab evidence readable by the runner.
     sudo -n chown "$(id -u):$(id -g)" "$STATE_DIR/logs/mihomo.log"
@@ -3700,6 +3761,9 @@ run_test() {
     exit 1
   fi
 
+  if [[ "$mode" == tun ]]; then
+    record_tun_stack finish
+  fi
   restore_client_control_dns
   sudo -n "$BINARY" stop --config "$CONFIG"
   gateway_started=0
@@ -3733,6 +3797,15 @@ check_lab() {
   mihomo -v | head -1
   sudo -n "$NETWORK_HELPER" status || true
 }
+
+case "${1:-}" in
+  test|test-*|up)
+    case "$TUN_STACK" in
+      mixed|gvisor) ;;
+      *) echo "OMG_LAB_TUN_STACK must be mixed or gvisor" >&2; exit 2 ;;
+    esac
+    ;;
+esac
 
 case "${1:-}" in
   check)
