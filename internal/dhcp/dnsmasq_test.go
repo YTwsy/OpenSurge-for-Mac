@@ -22,23 +22,19 @@ func TestDNSMasqArgsUseProductionForegroundMode(t *testing.T) {
 
 func TestManagerStartResolvesRelativeConfigAndLogPaths(t *testing.T) {
 	workDir := t.TempDir()
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(workDir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chdir(originalDir); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
+	t.Chdir(workDir)
 
-	argsFile := filepath.Join(workDir, "dnsmasq.args")
-	t.Setenv("OPENSURGE_DNSMASQ_ARGS", argsFile)
 	fakeDNSMasq := filepath.Join(workDir, "fake-dnsmasq")
-	if err := os.WriteFile(fakeDNSMasq, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OPENSURGE_DNSMASQ_ARGS\"\nexec /bin/sleep 30\n"), 0o755); err != nil {
+	argsFile := fakeDNSMasq + ".args"
+	// Publish only complete arguments. A failed write must terminate the
+	// fixture instead of leaving a seemingly healthy sleep process.
+	const script = `#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$0.args.tmp"
+/bin/mv "$0.args.tmp" "$0.args"
+exec /bin/sleep 30
+`
+	if err := os.WriteFile(fakeDNSMasq, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -51,6 +47,13 @@ func TestManagerStartResolvesRelativeConfigAndLogPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := New(cfg, paths)
+	t.Cleanup(func() {
+		if t.Failed() {
+			if log, err := os.ReadFile(paths.DNSMasqLog); err == nil && len(log) > 0 {
+				t.Logf("fake dnsmasq output: %s", log)
+			}
+		}
+	})
 	pid, err := manager.Start()
 	if err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -62,15 +65,15 @@ func TestManagerStartResolvesRelativeConfigAndLogPaths(t *testing.T) {
 	})
 
 	var data []byte
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
-		var err error
 		data, err = os.ReadFile(argsFile)
 		if err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
+		running := manager.Running(pid)
+		if !os.IsNotExist(err) || !running || time.Now().After(deadline) {
+			t.Fatalf("fake dnsmasq did not publish arguments (pid=%d, running=%t): %v", pid, running, err)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

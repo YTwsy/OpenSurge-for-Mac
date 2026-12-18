@@ -25,11 +25,20 @@ func TestMacTUNIPv6ConfigRealCore(t *testing.T) {
 	if binary == "" {
 		t.Skip("set OMG_PREPARED_MIHOMO_BINARY for the no-takeover core check")
 	}
+	for _, stack := range []string{"mixed", "gvisor"} {
+		t.Run(stack, func(t *testing.T) {
+			checkMacTUNIPv6Config(t, binary, stack)
+		})
+	}
+}
+
+func checkMacTUNIPv6Config(t *testing.T, binary, stack string) {
 	for _, enabled := range []bool{true, false} {
 		for _, dns := range []bool{true, false} {
 			t.Run(fmt.Sprintf("host=%v/dns=%v", enabled, dns), func(t *testing.T) {
 				cfg := config.Default()
 				cfg.Transparent.Mode = config.TransparentModeTUN
+				cfg.Transparent.TUNStack = stack
 				cfg.Transparent.MacTUNIPv6 = enabled
 				cfg.DNS.IPv6 = dns
 				listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -104,8 +113,8 @@ func TestMacTUNIPv6ConfigRealCore(t *testing.T) {
 				for {
 					state, err := FetchTUNRuntimeState(ctx, cfg)
 					if err == nil {
-						if state.Enabled {
-							t.Fatal("invalid file descriptor must leave the runtime TUN disabled")
+						if state.Enabled || state.Stack != "" {
+							t.Fatalf("failed TUN must not report an active stack: enabled=%t stack=%q", state.Enabled, state.Stack)
 						}
 						if !enabled && len(state.IPv6Addresses) != 0 {
 							t.Fatalf("core restored host IPv6: %v", state.IPv6Addresses)
