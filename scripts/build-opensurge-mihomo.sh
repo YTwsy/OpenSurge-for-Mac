@@ -3,14 +3,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_ARCHIVE_OVERRIDE="${OPENSURGE_MIHOMO_SOURCE_ARCHIVE:-}"
-SOURCE_ARCHIVE="${SOURCE_ARCHIVE_OVERRIDE:-$ROOT/runtime/release-tools/cache/mihomo-1.19.33-source.tar.gz}"
-SOURCE_SHA256=ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216
-SOURCE_URL=https://github.com/MetaCubeX/mihomo/archive/3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8.tar.gz
+SOURCE_ARCHIVE="${SOURCE_ARCHIVE_OVERRIDE:-$ROOT/runtime/release-tools/cache/mihomo-1.19.35-source.tar.gz}"
+SOURCE_SHA256=d30a404516000f336457e2e06af3b810b9296795e8ec5ff108da38fbb18b5715
+SOURCE_URL=https://github.com/MetaCubeX/mihomo/archive/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0.tar.gz
 OUTPUT="${OPENSURGE_MIHOMO_OUTPUT:-$ROOT/bin/mihomo}"
 TARGET_ARCH="${OPENSURGE_MIHOMO_ARCH:-$(uname -m)}"
-VERSION="${OPENSURGE_MIHOMO_VERSION:-1.19.33-opensurge.2}"
+VERSION="${OPENSURGE_MIHOMO_VERSION:-1.19.35-opensurge.1}"
 SING_TUN_MODULE=github.com/metacubex/sing-tun
-SING_TUN_VERSION=v0.4.28
+SING_TUN_VERSION=v0.4.30
 GO_BIN="${GO_BIN:-$(command -v go || true)}"
 CACHE_DIR="${OPENSURGE_MIHOMO_CACHE_DIR:-$ROOT/runtime/release-tools/cache/mihomo-builds}"
 CACHE_HELPER="$ROOT/scripts/mihomo-build-cache.py"
