@@ -74,11 +74,15 @@ require_unique_lab_ip() { :; }
 write_config "$4"
 cat "$CONFIG"
 '''
+        # Linux limits the size of a single argv entry. Run the extracted
+        # fixture as a script instead of passing the entire Lab runner to -c.
+        runner = self.path.parent / 'render-config.sh'
+        runner.write_text(functions)
         for requested, mode in [('', 'tun'), ('mixed', 'ipv6'), ('gvisor', 'ipv6-same-wifi'),
                                 ('gvisor', 'ipv6-same-lan'), ('invalid', 'tun')]:
             with self.subTest(stack=requested, mode=mode):
                 result = subprocess.run(
-                    ['/bin/bash', '-c', functions, str(LAB / 'lab.sh'), 'test-tun',
+                    ['/bin/bash', str(runner), 'test-tun',
                      str(self.path.parent), str(LAB), mode],
                     env={'OMG_LAB_TUN_STACK': requested, 'LC_ALL': 'C'},
                     capture_output=True, text=True, timeout=10)
