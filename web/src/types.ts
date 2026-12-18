@@ -9,6 +9,8 @@ export type GatewayPresentation = {
   diagnosis_warning: boolean
 }
 
+export type TunStack = 'mixed' | 'gvisor' | 'system'
+
 export type GatewayStatus = {
   gateway: string
   runtime_state?: 'none' | 'active' | 'interrupted'
@@ -19,6 +21,7 @@ export type GatewayStatus = {
   mihomo: string
   mihomo_error?: string
   tun?: string
+  tun_stack?: TunStack
   tun_interface?: string
   tun_error?: string
   pf_anchor: string
@@ -118,7 +121,7 @@ export type ControlConfig = {
   dhcp: { enabled: boolean; range_start: string; range_end: string; lease_time: string; domain: string; bypass_gateway: string; bypass_dns: string[] }
   dns: { listen: string; upstream: string; ipv6: boolean }
   mihomo: { store_fake_ip: boolean; sniffer_enabled: boolean }
-  transparent: { mac_tun_ipv6?: boolean; mode: 'off' | 'tun'; strict_route: boolean; tun_ipv6: 'off' | 'auto' | 'always'; ipv6_shared_l2_ready?: boolean }
+  transparent: { mac_tun_ipv6?: boolean; mode: 'off' | 'tun'; strict_route: boolean; tun_stack?: TunStack; tun_ipv6: 'off' | 'auto' | 'always'; ipv6_shared_l2_ready?: boolean }
   local_system_proxy: { enabled: boolean }
   local_system_dns?: { enabled: boolean }
   device_policy: { enabled: boolean; protected_ipv4: string[] }

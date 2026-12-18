@@ -21,6 +21,7 @@ import { ConnectivityPage } from './pages/ConnectivityPage'
 import { DevicesPage } from './pages/DevicesPage'
 import { DiagnosticsPage } from './pages/DiagnosticsPage'
 import { NetworkPage } from './pages/NetworkPage'
+import { focusNetworkTarget, networkHashes, type NetworkNavigationTarget } from './networkNavigation'
 import { PoliciesPage, type PoliciesViewState } from './pages/PoliciesPage'
 import { SourcesPage } from './pages/SourcesPage'
 import { gatewayDisplayState, gatewayStatusDetail, gatewayStatusLabel, needsNetworkRecoveryWarning } from './status'
@@ -32,7 +33,6 @@ import { AppShell } from './components/AppShell'
 import './mobile.css'
 
 type Page = 'dashboard' | 'network' | 'sources' | 'devices' | 'policies' | 'connections' | 'connectivity' | 'diagnostics'
-type NetworkNavigationTarget = 'none' | 'control' | 'bottom'
 
 const nav = [
   { id: 'dashboard', label: '总览', icon: '◈' },
@@ -48,24 +48,6 @@ const nav = [
 function currentPage(): Page {
   const candidate = window.location.pathname.split('/').filter(Boolean)[0] as Page | undefined
   return nav.some(item => item.id === candidate) ? candidate! : 'dashboard'
-}
-
-function focusGatewayControl(target: Exclude<NetworkNavigationTarget, 'none'>) {
-  const control = document.getElementById('gateway-control')
-  if (!(control instanceof HTMLButtonElement)) return
-  const reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (target === 'bottom') {
-    window.scrollTo?.({ top: document.documentElement.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' })
-  } else {
-    control.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' })
-  }
-  if (!control.disabled) control.focus({ preventScroll: true })
-}
-
-function networkNavigationHash(target: NetworkNavigationTarget) {
-  if (target === 'control') return '#gateway-control'
-  if (target === 'bottom') return '#gateway-control-bottom'
-  return ''
 }
 
 export function App() {
@@ -182,8 +164,8 @@ export function App() {
   const go = (next: Page, networkTarget: NetworkNavigationTarget = 'none') => {
     if (next === page) {
       if (networkTarget !== 'none') {
-        history.replaceState({}, '', `/${next}${networkNavigationHash(networkTarget)}`)
-        focusGatewayControl(networkTarget)
+        history.replaceState({}, '', `/${next}${networkHashes[networkTarget]}`)
+        focusNetworkTarget(networkHashes[networkTarget])
       }
       return true
     }
@@ -193,7 +175,7 @@ export function App() {
     if (page === 'sources' && next !== 'sources') setSourcesDirty(false)
     if (page === 'policies' && next !== 'policies') policiesScrollPosition.current = window.scrollY
     if (page === 'connections' && next !== 'connections') connectionsScroll.current = window.scrollY
-    history.pushState({}, '', next === 'connections' ? `/connections?owner=${encodeURIComponent(connectionsView.owner)}` : `/${next}${networkNavigationHash(networkTarget)}`)
+    history.pushState({}, '', next === 'connections' ? `/connections?owner=${encodeURIComponent(connectionsView.owner)}` : `/${next}${networkHashes[networkTarget]}`)
     setPage(next)
     return true
   }
@@ -341,7 +323,7 @@ export function App() {
             {page === 'devices' && <DevicesPage overview={overview} onOpenConnections={openConnections} onChanged={refresh} onNavigate={go} onDirtyChange={setDevicesDirty} onNotify={notify} onSuggestConnectionRefresh={suggestConnectionRefresh} />}
             {page === 'policies' && <PoliciesPage overview={overview} onChanged={refresh} onSuggestConnectionRefresh={suggestConnectionRefresh} viewState={policiesViewState} onViewStateChange={updatePoliciesViewState} restoreScrollY={policiesScrollPosition.current} onScrollPositionChange={updatePoliciesScrollPosition} />}
             {page === 'connections' && <ConnectionsPage overview={overview} view={connectionsView} onViewChange={changeConnectionsView} onOpenNetwork={() => go('network')} restoreScrollY={connectionsScroll.current} />}
-            {page === 'connectivity' && <ConnectivityPage overview={overview} onChanged={refresh} />}
+            {page === 'connectivity' && <ConnectivityPage overview={overview} onChanged={refresh} onOpenTunStack={() => go('network', 'tunStack')} />}
             {page === 'diagnostics' && <DiagnosticsPage overview={overview} onOpenConnections={openConnections} />}
           </PageErrorBoundary>
         </DeviceTrafficProvider>

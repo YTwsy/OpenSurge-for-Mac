@@ -2904,6 +2904,74 @@ func performAuthorized(server *Server, method, path string, body []byte) *httpte
 	return response
 }
 
+func TestControlConfigTUNStack(t *testing.T) {
+	server := newTestServer(t)
+	read := func(want string) ControlConfig {
+		t.Helper()
+		response := performAuthorized(server, http.MethodGet, "/api/v1/config", nil)
+		var current ControlConfig
+		if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil {
+			t.Fatal(err)
+		}
+		if stack := current.Transparent.TUNStack; stack == nil || *stack != want {
+			t.Fatalf("GET should report %q, got %s", want, response.Body)
+		}
+		return current
+	}
+	put := func(current ControlConfig, want int) {
+		t.Helper()
+		body, err := json.Marshal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:61767/api/v1/config", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+server.token)
+		req.Header.Set("If-Match", current.Revision)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, req)
+		if response.Code != want {
+			t.Fatalf("PUT got %d, want %d: %s", response.Code, want, response.Body)
+		}
+	}
+	current := read("mixed")
+	for _, stack := range []string{"gvisor", "mixed", "system"} {
+		current.Transparent.TUNStack = &stack
+		put(current, http.StatusOK)
+		current = read(stack)
+		current.Transparent.TUNStack = nil // older clients save unrelated fields
+		current.Mihomo.SnifferEnabled = nil
+		put(current, http.StatusOK)
+		current = read(stack)
+	}
+	for _, bad := range []string{"", "unknown"} {
+		current.Transparent.TUNStack = &bad
+		put(current, http.StatusUnprocessableEntity)
+		current = read("system")
+	}
+	stack := "gvisor"
+	current.Transparent.TUNStack = &stack
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryGatewayStopped, Required: true}); err != nil {
+		t.Fatal(err)
+	}
+	put(current, http.StatusConflict)
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryIdle}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadRuntime(server.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := runtime.NewPaths(cfg)
+	if err := runtime.Ensure(paths); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SaveState(paths.StateFile, runtime.State{StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	put(current, http.StatusConflict) // dead core with residual gateway state
+	read("system")
+}
+
 func TestControlConfigMacTUNIPv6PreservesLegacySaves(t *testing.T) {
 	cfg := config.Default()
 	cfg.Transparent.Mode = config.TransparentModeTUN

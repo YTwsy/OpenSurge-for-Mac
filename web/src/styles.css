@@ -134,6 +134,8 @@ button{cursor:pointer}
 .notice.actionable{display:flex;align-items:center;justify-content:space-between;gap:18px;border:1px solid #29483c}
 .notice.actionable p{margin:4px 0 0;color:#82978f}
 .notice.actionable button{flex:0 0 auto}
+.notice.actionable .recovery-actions{flex-direction:column;align-items:stretch;flex-shrink:0;margin:0;max-width:100%}
+.notice.actionable .recovery-actions button{min-height:42px}
 .error-banner{display:flex;align-items:center;gap:14px;background:#321a18;border:1px solid #6b3932;margin-bottom:18px}
 .error-banner span{color:#ffad9f;font-weight:800}
 .error-banner p{flex:1;margin:0}
@@ -280,6 +282,7 @@ html[data-theme="light"] .connection-refresh-prompt{background:#fffffff5;border-
 .config-field.wide{grid-column:span 2}
 .config-field-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .config-field-title strong{font-size:13px}
+#tun-stack:focus{outline:2px solid #58b78e;outline-offset:2px}
 .config-field-title code{color:#78d9a9;font-size:10px;white-space:nowrap}
 .config-field small{color:#83988f;font-size:11px;line-height:1.5}
 .config-field input,.config-field :is(select,.select-control){width:100%}
