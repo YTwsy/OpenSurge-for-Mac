@@ -249,9 +249,15 @@ func TestPatchedMihomoAcceptsManagedTailscaleOutboundConfig(t *testing.T) {
 		ExitNode:               "100.90.3.4",
 		ExitNodeAllowLANAccess: true,
 	}
-	manager := New(cfg, runtime.NewPaths(cfg))
-	if err := manager.ValidateConfig(); err != nil {
-		t.Fatalf("patched Mihomo rejected managed Tailscale outbound config: %v", err)
+	for _, stack := range []string{"mixed", "gvisor"} {
+		t.Run(stack, func(t *testing.T) {
+			candidate := cfg
+			candidate.Transparent.TUNStack = stack
+			manager := New(candidate, runtime.NewPaths(candidate))
+			if err := manager.ValidateConfig(); err != nil {
+				t.Fatalf("patched Mihomo rejected managed Tailscale outbound config: %v", err)
+			}
+		})
 	}
 }
 

@@ -3727,6 +3727,12 @@ run_test() {
     "$BINARY" providers --config "$CONFIG" --format json >"$STATE_DIR/tun-egress-providers.json"
     grep -Fq '"name": "tun-egress-provider"' "$STATE_DIR/tun-egress-providers.json"
     grep -Fq '"name": "egress-proxy"' "$STATE_DIR/tun-egress-providers.json"
+    # The preceding stack or local-routing run can leave egress-proxy in the
+    # native selection cache. The workspace handoff checks its own cached
+    # selection and resets it to DIRECT before returning to this runner.
+    if [[ "$POLICY_WORKSPACE_TEST" != "true" ]]; then
+      "$BINARY" policy-select --config "$CONFIG" --group TunEgress --policy DIRECT --format json >/dev/null
+    fi
     for client in $CLIENTS; do
       limactl shell "$client" -- sudo /usr/local/bin/omg-lab-client transparent "$LAN_IP" "$TEST_URL"
     done
