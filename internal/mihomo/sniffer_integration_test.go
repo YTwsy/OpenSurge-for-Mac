@@ -9,11 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -22,6 +22,9 @@ import (
 	"gopkg.in/yaml.v3"
 	"open-mihomo-gateway/internal/config"
 )
+
+// A separate port keeps startup traffic out of the /connections assertions.
+const snifferReadyTarget = "198.51.100.8:18080"
 
 // The client gives SOCKS5 only a literal IP, then sends HTTP Host or TLS SNI.
 // Controlled CONNECT outbounds expose both the chosen rule and the forwarded
@@ -36,6 +39,10 @@ func TestSnifferRealCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	originHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == snifferReadyTarget {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "sniffer-origin-ok\n")
 		w.(http.Flusher).Flush()
@@ -60,7 +67,7 @@ func TestSnifferRealCore(t *testing.T) {
 				return
 			}
 			origin := secure.Listener.Addr().String()
-			if port == "80" || port == "8080" {
+			if port == "80" || port == "8080" || r.Host == snifferReadyTarget {
 				origin = plain.Listener.Addr().String()
 			}
 			remote, err := net.DialTimeout("tcp", origin, time.Second)
@@ -76,7 +83,9 @@ func TestSnifferRealCore(t *testing.T) {
 			defer client.Close()
 			_ = remote.SetDeadline(time.Now().Add(10 * time.Second))
 			_ = client.SetDeadline(time.Now().Add(10 * time.Second))
-			hits <- forwarded{route, r.Host}
+			if r.Host != snifferReadyTarget {
+				hits <- forwarded{route, r.Host}
+			}
 			_, _ = io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
 			go func() { _, _ = io.Copy(remote, client); _ = remote.Close() }()
 			_, _ = io.Copy(client, remote)
@@ -136,7 +145,7 @@ rules:
 			if err != nil {
 				t.Fatal(err)
 			}
-			startSnifferCore(t, cfg, isolated)
+			startSnifferCore(t, cfg, isolated, mixedAddr)
 			dialer, err := proxy.SOCKS5("tcp", mixedAddr, nil, &net.Dialer{Timeout: 3 * time.Second})
 			if err != nil {
 				t.Fatal(err)
@@ -216,7 +225,7 @@ rules:
 	}
 }
 
-func startSnifferCore(t *testing.T, cfg config.Config, content []byte) {
+func startSnifferCore(t *testing.T, cfg config.Config, content []byte, mixedAddr string) {
 	t.Helper()
 	if err := os.WriteFile(cfg.Mihomo.Config, content, 0o600); err != nil {
 		t.Fatal(err)
@@ -234,8 +243,11 @@ func startSnifferCore(t *testing.T, cfg config.Config, content []byte) {
 		log.Close()
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -249,13 +261,36 @@ func startSnifferCore(t *testing.T, cfg config.Config, content []byte) {
 			logPreparedFailure(t, cfg)
 		}
 	})
+	// Mihomo serves /version and accepts SOCKS handshakes before the tunnel
+	// forwards traffic. Wait for the controlled origin, not just the API.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	for ctx.Err() == nil {
-		if _, err := FetchVersion(ctx, cfg); err == nil {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	transport := &http.Transport{
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "socks5", Host: mixedAddr}),
+		DisableKeepAlives: true,
 	}
-	t.Fatalf("isolated sniffer core was not ready: %s", strings.TrimSpace(cfg.Mihomo.APIAddr))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+snifferReadyTarget, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		if _, err = FetchVersion(ctx, cfg); err == nil {
+			var resp *http.Response
+			resp, err = transport.RoundTrip(req.Clone(ctx))
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("unexpected sniffer readiness response: %s", resp.Status)
+				}
+				return
+			}
+		}
+		select {
+		case <-done:
+			t.Fatalf("sniffer core exited during startup: %s", cmd.ProcessState)
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	t.Fatalf("sniffer core failed to reach the controlled origin: %v", err)
 }
