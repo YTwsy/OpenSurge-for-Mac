@@ -1,6 +1,6 @@
 # OpenSurge for Mac FAQ
 
-This page records common v0.1.26 questions about reboot recovery, automatic
+This page covers common questions about reboot recovery, automatic
 Mihomo recovery, lid-closed operation, local-Mac connectivity, TUN startup,
 device identity, and per-device egress. Follow the
 [OpenSurge for Mac App User Guide](app-user-guide.md) for the complete install
@@ -21,17 +21,18 @@ because DHCP/DNS, PF, and forwarding were not restored with it.
 ## Why did Mihomo refuse connections after the Mac woke up?
 
 A `connection refused` error from `127.0.0.1:9090` means the local Mihomo
-controller was not listening; it is not an ordinary proxy-node timeout. When
-the current-boot gateway runtime is still valid, v0.1.26 automatically makes
-one Mihomo-only recovery attempt. It validates the applied configuration,
-archives the old log, and restarts Mihomo without stopping DHCP/DNS, unloading
-PF, or changing IPv4 forwarding. A missing process triggers immediately; a
-refused controller must be observed twice to avoid reacting to a brief flap.
+controller refused the connection. While the gateway is active, OpenSurge
+automatically restarts Mihomo if two consecutive checks see this error. If the
+Mihomo process has exited, OpenSurge starts recovery as soon as it detects the
+exit. Each attempt validates the applied configuration, archives the old log,
+and restarts Mihomo.
 
-No manual card appears while the runtime is healthy, being observed, or being
-recovered. **Restart Mihomo** appears on Connectivity only if the automatic
-attempt does not restore health. An interrupted runtime from a previous boot
-still requires **Safely Clear Old State** and a complete gateway restart.
+If the problem persists, OpenSurge waits at least 10 seconds after the first
+attempt finishes and 30 seconds after the second. Two consecutive healthy
+checks end the incident. If all three attempts fail to restore service,
+**Connectivity** offers **Recover Mihomo** for a manual retry. Stopping the
+gateway cancels pending retries. An interrupted runtime from a previous boot
+requires **Safely Clear Old State** and a complete gateway restart.
 
 ## How can OpenSurge keep running while the MacBook lid is closed?
 

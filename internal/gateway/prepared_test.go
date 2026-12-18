@@ -104,7 +104,7 @@ func TestStopValidatesPFAnchorOnlyWhenCurrentRuntimeOwnsOne(t *testing.T) {
 			}
 			firewall, forwarding := &fakePF{}, &fakeSysctl{}
 			manager := Manager{cfg: cfg, paths: paths, deps: gatewayDeps{
-				geteuid: func() int { return 0 }, loadState: runtime.LoadState, removeState: runtime.RemoveState,
+				geteuid: func() int { return 0 }, loadState: runtime.LoadState, saveState: runtime.SaveState, removeState: runtime.RemoveState,
 				stopPrepared: func(config.Config) error { return nil },
 				currentBoot:  func() (runtime.BootSession, error) { return runtime.BootSession{ID: "current"}, nil },
 				newDHCP:      func(config.Config, runtime.Paths) dhcpService { return &fakeDHCP{} },

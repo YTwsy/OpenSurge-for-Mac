@@ -32,6 +32,7 @@ type State struct {
 	IPv6GatewayAliasOwned     bool                 `json:"ipv6_gateway_alias_owned"`
 	IPv6RAEffective           bool                 `json:"ipv6_ra_effective"`
 	StartedAt                 time.Time            `json:"started_at"`
+	StopRequested             bool                 `json:"stop_requested,omitempty"`
 }
 
 // Owned is write intent, persisted before networksetup. Empty Servers means

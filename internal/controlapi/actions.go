@@ -129,6 +129,9 @@ type HelperRequest struct {
 	WatchProgress      bool                       `json:"watch_progress,omitempty"`
 	WatchPolicyResults bool                       `json:"watch_policy_results,omitempty"`
 	Workspace          *PolicyWorkspaceInput      `json:"workspace,omitempty"`
+
+	// Set for automatic restarts initiated from a particular health sample.
+	ExpectedRuntimeStart *time.Time `json:"expected_runtime_start,omitempty"`
 }
 
 type HelperResponse struct {
@@ -146,7 +149,11 @@ type HelperResponse struct {
 }
 
 func (c HelperClient) Run(ctx context.Context, action, configPath string) error {
-	_, err := c.call(ctx, HelperRequest{Action: action, ConfigPath: configPath})
+	request := HelperRequest{Action: action, ConfigPath: configPath}
+	if start, ok := gateway.ExpectedRuntimeStart(ctx); action == "restart-mihomo" && ok {
+		request.ExpectedRuntimeStart = &start
+	}
+	_, err := c.call(ctx, request)
 	return err
 }
 
@@ -486,6 +493,9 @@ func handleHelperConnWithManagers(ctx context.Context, conn net.Conn, allowedRoo
 				err = runner.Run(ctx, request.Action, configPath)
 			}
 		case "stop", "reload", "restart-mihomo":
+			if request.Action == "restart-mihomo" && request.ExpectedRuntimeStart != nil {
+				ctx = gateway.WithExpectedRuntimeStart(ctx, *request.ExpectedRuntimeStart)
+			}
 			err = runner.Run(ctx, request.Action, configPath)
 		case "network-set-manual":
 			if request.Manual == nil {
