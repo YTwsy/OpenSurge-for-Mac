@@ -547,8 +547,12 @@ forwarding。运行时文件会写入配置文件中的 `runtime.dir`。
 
 ## 开发流程
 
-把 `make test` 作为快速默认门禁。CI 当前只运行这个单元测试门禁，所以普通
-push 和 pull request 不需要主机网络、免密 sudo、Lima 或 socket_vmnet。
+日常开发先在本地运行 `make test`。普通开发分支在创建或更新 PR 时运行 CI，
+同一 PR 的新提交会取消仍在运行的旧检查。推送到 `master`、`codex/release-v*`
+或任意标签时，CI 也会独立运行。
+
+CI 包含 Go 和 Lab 单元测试、Web 测试与构建，以及 Apple Silicon 和 Intel
+桌面构建。运行这些检查无需接管主机网络、配置免密 sudo 或安装 Lima 和 socket_vmnet。
 
 在提交或评审高风险网络改动前，请本地运行 `make lab-test`。这包括 DHCP、
 DNS、mihomo 启动/配置渲染、pf 规则、forwarding/rollback 行为、网关生命周期、

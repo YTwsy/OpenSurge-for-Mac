@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [master, 'codex/release-v*']
+    tags: ['**']
   pull_request:
+
+# Supersede older checks for the same PR. Keep each push independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:

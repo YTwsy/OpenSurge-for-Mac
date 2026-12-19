@@ -265,27 +265,32 @@ func TestPreparedDNSFailureIsBoundedAndRollbackRetainsOwnershipOnFailure(t *test
 	if _, err := prepareLocked(context.Background(), cfg, final, deps); err == nil || attempts != 3 || fake.starts != 0 {
 		t.Fatal("allocation retry was not bounded")
 	}
-	deps.reserveDNS = reservePreparedDNS
-	deps.dnsReady = func(context.Context, PreparedState) error { return errors.New("wrong listener owner") }
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := prepareLocked(ctx, cfg, final, deps); err == nil {
-		t.Fatal("controller alone passed readiness")
+	deps.reserveDNS = func() (string, func(), error) { return "127.0.0.1:19053", func() {}, nil }
+	wrongOwner := errors.New("wrong listener owner")
+	failDNS := func() error {
+		// Cancel at the probe so slow startup cannot bypass the rollback under test.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		deps.dnsReady = func(context.Context, PreparedState) error {
+			cancel()
+			return wrongOwner
+		}
+		_, err := prepareLocked(ctx, cfg, final, deps)
+		return err
 	}
-	if fake.alive {
-		t.Fatal("DNS failure left a running core")
+	if err := failDNS(); !errors.Is(err, wrongOwner) {
+		t.Fatalf("expected DNS ownership failure, got %v", err)
 	}
-	if _, exists, _ := LoadPrepared(cfg); exists {
-		t.Fatal("DNS failure retained state after successful cleanup")
+	if _, exists, err := LoadPrepared(cfg); err != nil || exists || fake.alive {
+		t.Fatalf("successful rollback: exists=%t alive=%t err=%v", exists, fake.alive, err)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+
 	fake.stopErr = errors.New("cannot stop owned process")
-	if _, err := prepareLocked(ctx, cfg, final, deps); err == nil {
-		t.Fatal("ignored rollback failure")
+	if err := failDNS(); !errors.Is(err, wrongOwner) || !errors.Is(err, fake.stopErr) {
+		t.Fatalf("expected DNS ownership and rollback failures, got %v", err)
 	}
-	if _, exists, _ := LoadPrepared(cfg); !exists || !fake.alive {
-		t.Fatal("rollback failure lost ownership evidence")
+	if _, exists, err := LoadPrepared(cfg); err != nil || !exists || !fake.alive {
+		t.Fatalf("failed rollback: exists=%t alive=%t err=%v", exists, fake.alive, err)
 	}
 }
 
