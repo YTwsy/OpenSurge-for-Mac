@@ -19,6 +19,7 @@ export function LANAccessCard() {
   const [resetConfirmation, setResetConfirmation] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
   const [notice, setNotice] = useState('')
   const initialized = useRef(false)
   const generation = useRef(0)
@@ -31,15 +32,18 @@ export function LANAccessCard() {
       try {
         const next = await lanAPI.settings()
         if (!active || request !== generation.current) return
+        setReadError('')
         // Preserve the revision attached to an edited draft. A concurrent save
         // must produce a conflict, never silently authorize overwriting it.
         setCurrent(previous => previous ? { ...next, revision: previous.revision } : next)
+        const address = next.addresses.find(item => item.interface === next.recommended_interface) ?? next.addresses[0]
         if (!initialized.current) {
           initialized.current = true
-          const address = next.addresses.find(item => item.interface === next.recommended_interface) ?? next.addresses[0]
           setDraft({ enabled: next.enabled, interface: next.interface || address?.interface || '', ipv4: next.ipv4 || address?.ipv4 || '', prefix_len: next.ipv4 ? next.prefix_len : address?.prefix_len ?? 24, port: next.port || 61768 })
+        } else if (!next.ipv4 && address) {
+          setDraft(previous => previous.ipv4 ? previous : { ...previous, ...address })
         }
-      } catch (cause) { if (active && request === generation.current) setError(lanError(cause)) }
+      } catch (cause) { if (active && request === generation.current) setReadError(lanError(cause)) }
     }, 3000)
     return () => { active = false; stop() }
   }, [])
@@ -77,17 +81,19 @@ export function LANAccessCard() {
     try {
       const next = await lanAPI.settings()
       if (request !== generation.current) return
+      setReadError('')
       setCurrent(next)
       const address = next.addresses.find(item => item.interface === next.recommended_interface) ?? next.addresses[0]
       setDraft({ enabled: next.enabled, interface: next.interface || address?.interface || '', ipv4: next.ipv4 || address?.ipv4 || '', prefix_len: next.ipv4 ? next.prefix_len : address?.prefix_len ?? 24, port: next.port || 61768 })
       initialized.current = true
-    } catch (cause) { setError(lanError(cause)) }
+    } catch (cause) { if (request === generation.current) setReadError(lanError(cause)) }
   }
   const addressExists = current?.addresses.some(item => addressKey(item) === addressKey(draft))
+  const checking = current?.error === 'address_check_pending'
   return <section className="settings-section lan-settings" aria-label={t('局域网管理')}>
     <div className="lan-settings-heading">
       <h2>{t('局域网管理')}</h2>
-      {current && <span className={`lan-state ${current.state}`} role="status">{t(current.state === 'listening' ? '正在监听' : current.state === 'disabled' ? '已关闭' : '暂不可用')}</span>}
+      {current && <span className={`lan-state ${current.state}`} role="status">{t(current.state === 'listening' ? '正在监听' : current.state === 'disabled' ? '已关闭' : checking ? '检测中' : '暂不可用')}</span>}
     </div>
     <p className="lan-hint">{t('让同一局域网的设备通过浏览器控制 OpenSurge。使用 HTTP，仅建议在受信任的局域网中开启。')}</p>
     {current ? <>
@@ -98,10 +104,10 @@ export function LANAccessCard() {
             const value = current.addresses.find(item => addressKey(item) === key)
             if (value) setDraft(previous => ({ ...previous, ...value }))
           }}>
-            {!addressExists && <option value={addressKey(draft)}>{draft.ipv4 ? `${draft.interface} · ${draft.ipv4}/${draft.prefix_len} (${t('不可用')})` : t('请选择局域网地址')}</option>}
+            {!addressExists && <option value={addressKey(draft)}>{draft.ipv4 ? `${draft.interface} · ${draft.ipv4}/${draft.prefix_len} (${t(checking ? '检测中' : '不可用')})` : t('请选择局域网地址')}</option>}
             {current.addresses.map(address => <option key={addressKey(address)} value={addressKey(address)}>{address.interface} · {address.ipv4}/{address.prefix_len}</option>)}
           </Select></label>
-          {current.addresses.length === 0 && <p className="lan-hint">{t('没有可用的局域网 IPv4 地址，请先连接局域网。')}</p>}
+          {!checking && current.addresses.length === 0 && <p className="lan-hint">{t('没有可用的局域网 IPv4 地址，请先连接局域网。')}</p>}
           <details className="lan-disclosure">
             <summary><span>{t('高级设置')}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></summary>
             <div className="lan-disclosure-content"><label>{t('管理端口')}<input type="number" min="1024" max="65535" required value={draft.port} disabled={busy} onChange={event => setDraft(value => ({ ...value, port: Number(event.target.value) }))} /></label></div>
@@ -114,7 +120,7 @@ export function LANAccessCard() {
         </div>}
         <div className="lan-actions"><button type="submit" disabled={busy || (draft.enabled && !addressExists)}>{t(busy ? '正在保存…' : draft.enabled ? '保存并启用' : '保存设置')}</button><button type="button" disabled={busy} onClick={() => void reload()}>{t('刷新设置')}</button></div>
       </form>
-      {current.error && <p className="lan-error" role="status">{lanError(current.error)}</p>}
+      {current.error && <p className={checking ? 'lan-hint' : 'lan-error'} role="status">{lanError(current.error)}</p>}
       {current.state === 'listening' && current.url && <div className="lan-share">
         <QRCodeSVG value={current.url} size={164} marginSize={4} level="M" title={t('扫码打开管理页面')} />
         <div><strong>{t('扫码打开管理页面')}</strong><code>{current.url}</code><button type="button" onClick={() => { void copyText(current.url!).then(() => setNotice(t('访问地址已复制。'))).catch(() => setError(t('无法复制，请选择并复制访问地址。'))) }}>{t('复制访问地址')}</button><p className="lan-hint">{t('二维码只包含地址，打开后仍需输入管理密码。')}</p></div>
@@ -132,6 +138,7 @@ export function LANAccessCard() {
     </> : <p role="status">{t('正在读取局域网管理设置…')}</p>}
     {notice && <p className="lan-hint" role="status">{notice}</p>}
     {error && <p className="lan-error" role="alert">{error}</p>}
-    {!current && error && <button onClick={() => void reload()}>{t('重试')}</button>}
+    {readError && <p className="lan-error" role="alert">{readError}</p>}
+    {!current && readError && <button onClick={() => void reload()}>{t('重试')}</button>}
   </section>
 }

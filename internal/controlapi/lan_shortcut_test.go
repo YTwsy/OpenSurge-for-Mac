@@ -152,7 +152,7 @@ func TestLANShortcutLifecycleAndIPFallback(t *testing.T) {
 	runner.err = nil
 	configureLAN(t, s, true, "")
 	last := runner.lease
-	c.addresses = func() ([]lanAddress, error) { return nil, nil }
+	c.addresses = func(string) ([]lanAddress, error) { return nil, nil }
 	c.reconcile()
 	select {
 	case <-last.Done():
@@ -187,7 +187,7 @@ func TestLANShortcutSocketsAndShutdown(t *testing.T) {
 		}
 		return p, err
 	}
-	addresses := func() ([]lanAddress, error) {
+	addresses := func(string) ([]lanAddress, error) {
 		return []lanAddress{{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22}}, nil
 	}
 	service, err := startLANShortcut(context.Background(), shortcutTestBinding, listen, packet, addresses)
@@ -247,7 +247,7 @@ func TestLANShortcutPartialBindRollback(t *testing.T) {
 		}
 		return nil, errors.New("DNS port busy")
 	}
-	addresses := func() ([]lanAddress, error) {
+	addresses := func(string) ([]lanAddress, error) {
 		return []lanAddress{{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22}}, nil
 	}
 	_, err := startLANShortcut(context.Background(), shortcutTestBinding, listen, net.ListenPacket, addresses)

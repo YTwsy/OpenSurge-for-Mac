@@ -10,6 +10,7 @@ OpenSurge for Mac v0.3.4 升级了内置 Mihomo，改进了代理引擎异常退
 - **加强 mixed TUN 数据包校验。** 内置核心在读取 TCP 等协议头之前检查报文长度，并跳过无法安全处理的分片。[PR #124][p124] 引入了基于 [SagerNet 上游修复][sager] 的校验补丁，[PR #128][p128] 升级到 [MetaCubeX/sing-tun v0.4.30][sing] 时保留了该补丁。感谢 @tourusa 在 [#122][i122] 中提供崩溃堆栈并建议尝试 gVisor。我们尚未复现触发这次崩溃的原始流量，无法确认问题已完全解决。
 - **Mihomo 自动恢复最多尝试三次。** 网关运行期间，检测到进程退出或连续两次检测到本地控制器拒绝连接时，OpenSurge 会尝试重启 Mihomo。如果故障持续，第二次和第三次尝试前分别至少等待 10 秒和 30 秒。停止网关会取消后续重试。见 [PR #125][p125]。
 - **通过 `http://open.surge` 打开局域网管理页。** 请仅在受信任的局域网启用管理功能。看到“快捷访问”后，使用网关 DNS 的设备可通过该网址跳转到当前管理地址，仍需登录。升级后请应用配置或重启网关一次，让 DNS 转发生效。原来的 IP 地址和二维码继续可用。见 [PR #116][p116]。
+- **局域网管理会自动复查暂时无法读取的地址。** 如果暂时无法确认网卡地址，OpenSurge 会暂停访问并定期复查。确认原网卡、IPv4 地址和子网前缀仍一致后，管理页会自动恢复，此时需要重新登录。如果确认原绑定已失效，请在 Mac 上重新选择地址并保存。见[修复记录][lanfix]。
 - **在设备卡片中确认地址变化。** 旁路由模式下，设备的 IPv4 或 MAC 地址变化时，可在卡片内核对并更新地址，保留名称、规则和出口选择。地址归属不清时会提示核对，避免覆盖其他设备。见 [PR #119][p119]。
 - **修复深色模式下的滚动条背景。** 主窗口和设置窗口的滚动条背景现在会跟随主题切换。见 [PR #117][p117]。感谢 @q2587218416 在 [#115][i115] 中报告问题并提供截图。
 - **恢复从 Finder 拖入 YAML 的功能。** 可以再次将配置文件拖到“本地 mihomo YAML”区域导入。见 [PR #114][p114]。
@@ -86,6 +87,7 @@ OpenSurge for Mac v0.3.4 updates the bundled Mihomo core and improves automatic 
 - **The mixed TUN stack checks incoming packets more carefully.** The core checks packet lengths before processing transport headers and skips fragments it cannot handle safely. [PR #124][p124] introduced packet validation based on [SagerNet’s fix][sager]. [PR #128][p128] retained it when upgrading to [MetaCubeX/sing-tun v0.4.30][sing]. Thanks to @tourusa for sharing the crash trace and suggesting gVisor in [#122][i122]. We have yet to reproduce the original traffic that triggered the crash, so we cannot confirm a complete fix.
 - **Automatic recovery can restart Mihomo up to three times per incident.** OpenSurge starts recovery when the process exits or the local controller refuses two consecutive checks. If the problem persists, it waits at least 10 seconds before the second attempt and 30 seconds before the third. Stopping the gateway cancels pending retries. See [PR #125][p125].
 - **Open LAN management at `http://open.surge`.** Enable LAN management on a trusted network. Once **Quick access** appears, devices using the gateway’s DNS can follow the shortcut to the current management address. Sign-in is still required. Apply the configuration or restart the gateway once after upgrading to enable DNS forwarding. The IP address and QR code remain available. See [PR #116][p116].
+- **LAN management recovers after temporary address checks fail.** If OpenSurge cannot verify the network address, it pauses access and checks again periodically. When it confirms the original interface, IPv4 address and subnet prefix, access resumes and you can sign in again. If the original binding is gone, select the address on your Mac and save it again. See the [fix][lanfix].
 - **Confirm address changes on device cards.** In Selective Gateway mode, you can review and update a device’s IPv4 or MAC address while keeping its name, rules and egress choices. Conflicting addresses require verification before you can update the device. See [PR #119][p119].
 - **Scrollbar backgrounds now follow the selected theme.** The main and Settings windows now use dark scrollbar backgrounds in dark mode. See [PR #117][p117]. Thanks to @q2587218416 for reporting the mismatch and sharing a screenshot in [#115][i115].
 - **Drag and drop YAML files in the desktop app again.** Drag a file from Finder onto **Local mihomo YAML** to import it. See [PR #114][p114].
@@ -157,6 +159,7 @@ OpenSurge for Mac’s own code is licensed under `GPL-3.0-only`. After installat
 [sager]: https://github.com/SagerNet/sing-tun/commit/0bdadeb4c934e423ed5ca5b4b7bbd0e1bdb1049f
 [dnsmasq]: https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.gz
 [changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.3...v0.3.4
+[lanfix]: https://github.com/YTwsy/OpenSurge-for-Mac/commit/60da9980478d7f3153b2859759158b608b39774f
 [i115]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/115
 [i122]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/122
 [i126]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/126
