@@ -22,8 +22,8 @@ make lab-down`。`require_cached_sudo` 会在 `sudo -n true` 失败时内部执�
 
 ## VM、依赖与恢复
 
-`make lab-unit-test` 用临时 Unix socket 和模拟系统命令验证 network helper 的恢复分支与
-核心选择（显式路径、无效路径拒绝回退、默认固定来源构建），
+`make lab-unit-test` 用临时 Unix socket、回环 HTTP/UDP 和模拟系统命令验证 network helper
+恢复、核心选择、主 TUN 协议栈证据、受控数据传输与进程更换判断，
 不需要 sudo，也不修改主机网络。已有 socket_vmnet 进程和 socket 不代表 bridge 仍可用；
 启动时若找不到拥有 Lab 地址的 bridge，helper 会重建自己的网络。健康 bridge 则继续复用，
 同时补回 interface 记录。这个隔离检查不能替代实际 `lab-up` / `lab-down`。
@@ -33,6 +33,14 @@ make lab-down`。`require_cached_sudo` 会在 `sudo -n true` 失败时内部执�
 把 Rosetta 下自动选择的 x86_64 构建当作 arm64 制品验证。未指定时沿用固定来源构建流程。
 本机路由门槛重启核心后，仅把新建的私有 Lab 日志所有者交回 runner，保持文件权限，
 避免 root 日志轮转导致证据读取失败。
+
+Lab 主 TUN 通过 `OMG_LAB_TUN_STACK=mixed|gvisor` 选择，默认 `mixed`。
+参数只写入本轮 Lab 配置，切换协议栈需重新运行独立门槛。三个受控 IPv6 拓扑
+额外使用宿主回环地址上的 TCP/UDP 19100 端口（可用 `OMG_LAB_TUN_PROBE_PORT`
+调整），以及现有受控 CONNECT 代理。不更改 guest 模板，不因切换协议栈重建 VM。
+主 TUN 的连接核对使用 Lab 固定的回环控制器，新增证据只保留匹配该探针的字段。
+不要将生产控制器或凭据填入测试夹具。运行方式和比较限制见
+[主 TUN 协议栈对照](test-gates.md#主-tun-协议栈对照)。
 
 Apple Silicon 上的 Codex/agent 终端可能经 Rosetta 运行，使 `uname -m` 显示
 `x86_64` 并触发安装器架构拒绝。确认 `sysctl.proc_translated=1` 和

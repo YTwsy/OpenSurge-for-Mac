@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,7 +23,8 @@ func testLANController(t *testing.T) (*Server, *lanAccessController) {
 	t.Helper()
 	s := newTestServer(t)
 	c := s.lan
-	c.addresses = func() ([]lanAddress, error) {
+	c.shortcutRunner = &fakeLANShortcutRunner{}
+	c.addresses = func(string) ([]lanAddress, error) {
 		return []lanAddress{{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22}}, nil
 	}
 	c.listen = func(network, address string) (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
@@ -122,9 +124,102 @@ func TestLANAccessDefaultPersistenceAndFailureIsolation(t *testing.T) {
 	}
 }
 
+func TestLANAddressCheckRecoversWithoutSettingsSave(t *testing.T) {
+	s, c := testLANController(t)
+	configureLAN(t, s, true, testLANPassword)
+	cookie := loginLAN(t, c)
+	saved := c.response()
+	original := c.addresses
+	calls := 0
+	c.addresses = func(selected string) ([]lanAddress, error) {
+		calls++
+		if selected != "en0" {
+			t.Fatalf("checking wrong interface: %s", selected)
+		}
+		return original(selected)
+	}
+	if state := c.response(); calls != 1 || state.State != "listening" || len(state.Addresses) != 1 {
+		t.Fatalf("inconsistent settings snapshot: calls=%d state=%+v", calls, state)
+	}
+	for _, firstErr := range []error{nil, errors.New("temporary interface read failure")} {
+		calls = 0
+		c.addresses = func(selected string) ([]lanAddress, error) {
+			calls++
+			if calls == 1 {
+				return nil, firstErr
+			}
+			return original(selected)
+		}
+		c.reconcile()
+		if calls != 2 || c.config.Paused || c.sessions[cookie.Value] == nil {
+			t.Fatal("one bad sample interrupted the listener or session")
+		}
+	}
+
+	c.addresses = func(string) ([]lanAddress, error) { return nil, errors.New("cannot read interfaces") }
+	if r := performLAN(c, "GET", "/api/v1/ui-preferences", "", cookie, nil); r.Code != 503 {
+		t.Fatal("accepted request without a verified address")
+	}
+	c.reconcile()
+	if state := c.response(); state.Error != lanAddressCheckPending || state.URL != "" || state.ShortcutURL != "" ||
+		c.server != nil || c.sessions[cookie.Value] != nil || state.Revision != saved.Revision {
+		t.Fatalf("inconclusive read: %+v", state)
+	}
+	if newLANAccessController(s).config.Paused {
+		t.Fatal("inconclusive read persisted a network change")
+	}
+	if r := configureLAN(t, s, true, ""); r.Code != 503 {
+		t.Fatal("accepted save without a verified address")
+	}
+	c.addresses = original
+	c.reconcile()
+	if state := c.response(); state.URL != saved.URL || state.ShortcutURL != saved.ShortcutURL || state.Error != "" {
+		t.Fatalf("did not resume original binding: %+v", state)
+	}
+}
+
+func TestLANAddressCheckPendingThenBindingGone(t *testing.T) {
+	s, c := testLANController(t)
+	if r := configureLAN(t, s, true, testLANPassword); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	original := c.addresses
+	c.addresses = func(string) ([]lanAddress, error) { return nil, errors.New("temporary read failure") }
+	c.reconcile()
+	if c.response().Error != lanAddressCheckPending || c.config.Paused {
+		t.Fatal("unverified address should be checked again")
+	}
+
+	c.addresses = func(string) ([]lanAddress, error) { return nil, nil }
+	c.reconcile()
+	c.addresses = original
+	c.reconcile()
+	if !c.config.Paused || c.server != nil || !newLANAccessController(s).config.Paused {
+		t.Fatal("a confirmed binding loss must remain paused when the original address returns")
+	}
+	if r := configureLAN(t, s, true, ""); r.Code != 200 || c.response().State != "listening" {
+		t.Fatal("local confirmation did not resume access")
+	}
+}
+
+func TestLANAddressLostBetweenDiscoveryAndListen(t *testing.T) {
+	s, c := testLANController(t)
+	listen := c.listen
+	c.listen = func(string, string) (net.Listener, error) { return nil, syscall.EADDRNOTAVAIL }
+	configureLAN(t, s, true, testLANPassword)
+	if state := c.response(); state.Error != lanAddressCheckPending || state.URL != "" {
+		t.Fatal(state)
+	}
+	c.listen = listen
+	c.reconcile()
+	if state := c.response(); state.State != "listening" || state.Error != "" {
+		t.Fatal(state)
+	}
+}
+
 func TestLANSessionClientLocation(t *testing.T) {
 	s, c := testLANController(t)
-	c.addresses = func() ([]lanAddress, error) {
+	c.addresses = func(string) ([]lanAddress, error) {
 		return []lanAddress{
 			{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22},
 			{Interface: "en7", IPv4: "192.168.50.2", PrefixLen: 22},
@@ -283,14 +378,14 @@ func TestLANExpiryLogoutDisableAndAddressChange(t *testing.T) {
 				if action == "interface" {
 					address.Interface = "en7"
 				}
-				c.addresses = func() ([]lanAddress, error) { return []lanAddress{address}, nil }
+				c.addresses = func(string) ([]lanAddress, error) { return []lanAddress{address}, nil }
 				if r := performLAN(c, "GET", "/api/v1/ui-preferences", "", cookie, nil); r.Code != 503 {
 					t.Fatal("drift leaked data before monitor")
 				}
 				c.opMu.Lock()
 				c.reconcile()
 				c.opMu.Unlock()
-				c.addresses = func() ([]lanAddress, error) {
+				c.addresses = func(string) ([]lanAddress, error) {
 					return []lanAddress{{Interface: "en0", IPv4: "192.168.50.1", PrefixLen: 22}}, nil
 				}
 				c.opMu.Lock()

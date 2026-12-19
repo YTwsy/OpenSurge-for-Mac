@@ -36,6 +36,9 @@ PKG 固定以 `/` 为 install location，`packaging/gui-components.plist` 将 Ap
 
 applied config、mihomo/dnsmasq、runtime 与 broker 位于 root-owned 的 `/Library/Application Support/OpenSurge`，Helper 位于 `/Library/PrivilegedHelperTools`。Control Service 经 admin 组只读访问 applied 状态，系统写入使用 Helper 的固定动作。
 
+安装包中的 `omg` 默认读取 `/Library/Application Support/OpenSurge/config.yaml`，可从任意目录运行。
+源码开发构建默认读取 `examples/config.example.yaml`。两种构建都可用 `--config` 显式选择配置。
+
 preinstall 的 recovery 门禁只接受 `idle`、`complete`、`complete_static`。先停止精确安装路径中的 Swift / Wails 宿主，再循环 bootout 用户 Control Service 并重扫可信 PID；等待中迟到的 bootstrap 也要清理。开发副本和 Preview 不属于升级进程处理范围。随后使用**新包脚本目录携带的** `omg-recovery stop` 处理旧 runtime，按 ownership marker 释放睡眠接管，最后 bootout Helper。无法停止宿主、恢复未完成或网关清理失败时，都在覆盖 payload 前终止。
 
 postinstall 只在首次安装 seed managed 配置，不携带工作区 profile/device-policy 路径；安装版随后按设备策略契约初始化自己的空策略文件。升级保留 config、来源、凭据、设备策略和 runtime；落盘后移除旧 `/Applications/OpenSurge Menu Bar.app`。

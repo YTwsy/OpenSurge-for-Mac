@@ -71,14 +71,38 @@ session 和 login 响应的 `local_client` 根据实际 TCP peer 与当前本机
 
 监听与网关启停独立。退出桌面 App 不停止独立运行的 Control Service；关闭局域网开关
 或停止 Control Service 则释放端口。端口占用和配置损坏只使局域网入口不可用，不影响
-本机控制面。每次请求检查绑定，后台每两秒检查接口/IP/前缀；发现变化立即拒绝新请求，
-监控随后关闭监听、撤销会话并持久化暂停。存储暂时不可写时保持当前进程关闭并重试保存。
-地址恢复后仍需在本机重新选择并保存；不能静默跟随另一地址或扩大子网。
+本机控制面。每次局域网请求都须实时确认接口、IPv4 与前缀。正常时只读取一次，
+读取失败或未匹配时立即复读一次。设置页用同一次采样生成候选地址与监听状态。
+后台每两秒检查绑定。复读后仍无法读取目标网卡时，后台关闭监听、撤销会话，
+设置页提示正在重新检测；后续检查确认原绑定可用时自动恢复。成功读取并确认原绑定消失时，
+后台关闭监听、撤销会话并持久化暂停，地址恢复后仍需在本机重新选择并保存。
+存储暂时不可写时保持当前进程关闭并重试保存。控制服务日志记录后台检测持续失败、
+自动恢复及确认地址丢失的状态变化。
 
 局域网入口提供同一套网关、来源、策略、设备与诊断业务权限，但不提供 bootstrap、
 `/desktop*`、本机来源路径复制/Finder/导出副本接口。远程网络页提示地址修改、恢复 DHCP
 等操作可能断开管理连接；结果继续遵守 operation 的“未确认、只查询、不自动重试写入”契约。
 HTTP 环境的 operation ID 使用 `crypto.getRandomValues` 作为 `randomUUID` 不可用时的后备。
+
+快捷入口 `http://open.surge/` 在局域网管理成功监听后自动申请 Helper lease：仅在已选
+IPv4 的 TCP 80 接收同子网客户端，只接受 `open.surge` / `open.surge:80` 的 GET/HEAD
+根路径，302 到当前 `http://IPv4:port/`，不转发路径、查询参数或凭据，不建立会话。
+原 IP 入口、Host/Origin 校验和二维码保持原有语义。80 或 DNS 端口占用、旧 Helper 等
+仅使快捷入口不可用，由 `shortcut_error` 单独报告；重新保存设置可重试。
+
+Helper 同一 lease 在 loopback `127.0.0.1:61769` 提供 UDP/TCP 非递归 DNS，只回答
+`open.surge` 的 A（当前管理 IPv4，TTL 0），AAAA/HTTPS 等返回 NODATA，其他名称拒绝。
+dnsmasq 将该名称的查询转给这个端点，因此不会把 gateway LANIP 误当成另一个接口的
+管理地址。DNS 记录来自活跃 lease，不读取用户密码存储，不需要因管理端口/地址更新而
+重载网关。升级后须正常应用/重启网关一次以生成新的 dnsmasq 转发配置。
+第一版自动解析只覆盖使用网关 dnsmasq 的客户端；独立 DoH、直连 Mihomo DNS 和停止
+网关后的解析不在支持范围。路由器也可显式将该名称解析到已选管理地址。
+
+关闭管理、绑定变化或 IP 管理监听退出会释放 lease；Control Service 断连/崩溃、Helper
+退出也释放 HTTP/DNS sockets。Helper 自己逐请求检查绑定并每两秒检查地址丢失，不能
+静默跟随新地址。关闭 lease 等待 Helper 断连确认后再重绑，避免保存设置时竞争旧端口。
+HTTP/DNS 入口属于管理生命周期，不调用 PF、TUN 或 DHCP 启停；停网关保留 IP 管理入口。
+
 真实 LAN 和远程生命周期证据要求见 [局域网管理门槛](validation/test-gates.md#局域网管理)。
 
 ## 来源、凭据与应用
@@ -139,6 +163,21 @@ Mac、路由器和受保护地址的建议池。同一条路径还挂在网络�
 `isolated_lan` 不使用这条建议路径，继续由操作者手工配置独立下游接口和子网。
 `same_lan` 不运行 DHCP 服务，因此地址池与租期整组必须禁用并明确标记为运行时不使用；
 保留字段值只用于日后切换 topology，不能暗示当前模式会应用它们。
+
+### TUN 协议栈
+
+| 接口 | 字段与行为 |
+| --- | --- |
+| `GET /api/v1/config` | `transparent.tun_stack` 返回已保存的目标值。新配置和缺少该键的配置文件默认使用 `mixed`。 |
+| `PUT /api/v1/config` | 使用当前 `If-Match` 提交完整网络配置。显式指定时只接受小写 `mixed`、`gvisor`、`system`。旧客户端省略字段时保留原值。 |
+| `GET /api/v1/overview` | 可选的 `status.tun_stack` 仅在 `status.tun` 为 `ready` 且 Mihomo 报告可识别的栈时返回，统一为小写。缺失时不能从目标配置推断。 |
+
+即使 `transparent.mode` 为 `off`，PUT 显式提交空串或不支持的栈名也会返回
+`422 config_validation_failed`。已有网关运行记录时返回 `409 gateway_running`，即使
+Mihomo 已退出也须先完成停止或清理。仍需网络恢复时返回 `409 recovery_required`，
+仅准备过恢复卡的 `prepared` 阶段允许保存，保存后需重新准备。保存只更新持久配置，
+下次启动按该配置生成 `tun.stack`。运行时回读与 CLI 展示见
+[TUN 协议栈与运行状态](decisions/tun-mainline.md#tun-协议栈与运行状态)。
 
 ## 自定义 DNS 草稿
 
@@ -204,3 +243,17 @@ leases、日志尾部、策略组、连接和 provider 状态，并把 mihomo AP
 ## 相邻规则
 
 来源合成与准备态工作区见 [profile overlay](decisions/mihomo-profile-overlay.md)；连接与归属接口见 [连接观察](decisions/connection-observation.md)；DHCP 恢复接口见 [恢复契约](decisions/dhcp-recovery.md)。
+
+## 设备地址确认更新
+
+`POST /api/v1/device-policy/rebind` 用于 same-LAN 的用户确认地址更新，要求现有会话认证
+和 `If-Match` 设备策略 revision。请求为 `device_id`、`from_ipv4`、`from_mac`、
+`to_ipv4`、`to_mac`；不接收新的 Profile 或规则。旧身份必须匹配持久化登记，MAC/IP
+一次仅变更一项，目标必须对应唯一、有当前流量的邻居。服务重新采样并校验 desired/applied
+地址占用、短期 MAC 冲突和其他活跃地址；观察不可用/失配返回 409，不写配置。
+成功响应与设备策略 GET 一致，保存沿既有 ConfigurationRunner 执行候选校验和 revision
+检查。调用方随后执行一次常规 reload；此端点本身不启动/停止网关。
+
+`GET /api/v1/devices` 的观察项可包含 `mac_conflict` 和 `observed_macs`。冲突包括同次
+快照中的不同 MAC，以及服务在当前 LAN 的两分钟采样窗口内看到至少两次 MAC 转换。
+历史限于内存且有容量上限，不能解释为完整设备身份审计或认证。

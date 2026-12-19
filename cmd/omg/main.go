@@ -20,7 +20,8 @@ import (
 	"open-mihomo-gateway/internal/runtime"
 )
 
-const defaultConfigPath = "examples/config.example.yaml"
+// The PKG build sets this to the installed gateway configuration.
+var defaultConfigPath = "examples/config.example.yaml"
 
 var (
 	fetchProxyGroups    = mihomo.FetchProxyGroups
@@ -1054,7 +1055,7 @@ func printUsage(out *os.File) {
 	fmt.Fprintf(out, `OpenSurge for Mac
 
 Usage:
-  omg <command> --config <path>
+  omg <command> [--config <path>]
 
 Commands:
   start    prepare runtime state and start gateway services

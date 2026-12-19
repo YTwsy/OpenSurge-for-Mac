@@ -256,7 +256,7 @@ grep -Fq 'if [[ ! -f "$ROOT/config.yaml" ]]' "$POSTINSTALL" || {
   echo "postinstall must preserve an existing config during upgrade" >&2
   exit 1
 }
-grep -Fq 'install -m 0755 "$ROOT/bin/omg" "$PKG_SCRIPTS/omg-recovery"' "$ROOT/scripts/build-gui-installer.sh" || {
+grep -Fq 'install -m 0755 "$STAGING/omg" "$PKG_SCRIPTS/omg-recovery"' "$ROOT/scripts/build-gui-installer.sh" || {
   echo "GUI package must stage its current omg as the preinstall recovery CLI" >&2
   exit 1
 }
@@ -305,8 +305,19 @@ grep -Fq 'MIHOMO_SOURCE_ARCHIVE="mihomo-${MIHOMO_VERSION}-source.tar.gz"' "$RELE
   echo "release dependencies must build patched mihomo from the pinned source archive" >&2
   exit 1
 }
-grep -Fq -- '-tags with_gvisor' "$MIHOMO_BUILD" && grep -Fq '0001-opensurge-packet-listener.patch' "$MIHOMO_BUILD" && grep -Fq 'SOURCE_SHA256=ecda5f8c' "$MIHOMO_BUILD" && grep -Fq 'SOURCE_URL=https://github.com/MetaCubeX/mihomo/archive/' "$MIHOMO_BUILD" && grep -Fq 'source_archive_valid' "$MIHOMO_BUILD" || {
-  echo "OpenSurge mihomo build must download and verify pinned source before applying the gVisor packet-listener patch" >&2
+source_sha256=$(sed -n 's/^SOURCE_SHA256=//p' "$MIHOMO_BUILD")
+source_url=$(sed -n 's/^SOURCE_URL=//p' "$MIHOMO_BUILD")
+[[ "$source_sha256" =~ ^[a-f0-9]{64}$ && "$source_url" =~ ^https://github\.com/MetaCubeX/mihomo/archive/[a-f0-9]{40}\.tar\.gz$ ]] &&
+  grep -Fxq "MIHOMO_SOURCE_SHA256=$source_sha256" "$RELEASE_DEPS" &&
+  grep -Fxq "MIHOMO_SOURCE_URL=\"$source_url\"" "$RELEASE_DEPS" || {
+  echo "release preparation and mihomo build must pin the same commit archive and SHA-256" >&2
+  exit 1
+}
+grep -Fq -- '-tags with_gvisor' "$MIHOMO_BUILD" &&
+  grep -Fq '0001-opensurge-packet-listener.patch' "$MIHOMO_BUILD" &&
+  grep -Fq '0002-sing-tun-validate-packet-input.patch' "$MIHOMO_BUILD" &&
+  grep -Fq 'source_archive_valid' "$MIHOMO_BUILD" || {
+  echo "OpenSurge mihomo build must verify pinned source and apply the packet listener and sing-tun input validation patches" >&2
   exit 1
 }
 grep -Fq 'actions/attest@v4' "$RELEASE_WORKFLOW" || {

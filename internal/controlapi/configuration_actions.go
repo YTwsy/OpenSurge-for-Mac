@@ -649,6 +649,13 @@ func applyControlConfig(configPath, revision string, payload []byte) (string, er
 		cfg.Mihomo.SnifferEnabled = *input.Mihomo.SnifferEnabled
 	}
 	cfg.Transparent.Mode = input.Transparent.Mode
+	if stack := input.Transparent.TUNStack; stack != nil {
+		// Reject invalid writes even when transparent mode is currently off.
+		if !config.ValidTUNStack(*stack) {
+			return "", fmt.Errorf("transparent.tun_stack must be system, gvisor, or mixed")
+		}
+		cfg.Transparent.TUNStack = *stack
+	}
 	cfg.Transparent.TUNStrictRoute = input.Transparent.StrictRoute
 	if input.Transparent.MacTUNIPv6 != nil {
 		cfg.Transparent.MacTUNIPv6 = *input.Transparent.MacTUNIPv6

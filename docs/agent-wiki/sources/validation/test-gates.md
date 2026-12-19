@@ -79,6 +79,19 @@ OMG_PREPARED_MIHOMO_BINARY="$PWD/runtime/release-tools/bin/mihomo" \
 监听失败、本地可恢复性、地址变化暂停与旧请求竞争。UI fixture 另检查手机尺寸登录、
 改密/退出、设置草稿冲突、二维码只含实际地址、HTTP 的 operation ID 后备。
 
+快捷域名的隔离真实 DNS 检查：
+
+```sh
+OMG_SHORTCUT_DNSMASQ_BINARY=/absolute/path/to/dnsmasq \
+  go test ./internal/controlapi -run '^TestLANShortcutRealDNSMasq$' -count=1
+```
+
+它只在临时 loopback 高端口启动 dnsmasq 和别名解析器，验证 UDP/TCP 转发、当前管理地址
+及关闭后的 TTL 0 行为，不运行 DHCP、Helper 特权端口、PF 或 TUN。`TestLANShortcut*`
+另覆盖 Host/peer/方法边界、固定跳转目标、部分绑定回滚、Helper 断连与 IP 入口故障隔离。
+真实 LAN 还应从客户端打开 `http://open.surge/`，核对 302 的 Location、登录，以及占用
+80 端口后 IP 入口仍可用；这不能由隔离 DNS 测试替代。
+
 这些结果不证明物理设备可达性。真实 LAN 验收必须记录被测提交、macOS/浏览器与拓扑，
 由同网段另一设备扫码后登录，验证读状态、修改策略与退出；另从不允许的子网连接，
 验证地址/前缀变化后的暂停、端口释放与本机恢复，以及 Control Service 重启后重新登录。
@@ -108,6 +121,10 @@ HTTP-only Global 的 UDP fail closed。它不能替代下游身份、DHCP/DNS �
 请求/响应，并核对 `/api/v1/connections` 的双栈设备归属。HTTP/3 不允许 TCP/HTTP2 fallback，
 要求 DIRECT、SOCKS5 UDP 与 HTTP-only REJECT 分支各有对应证据。关闭后撤销拥有的路由、
 alias、broker/socket 与 state；客户端允许按 RFC 4862 暂时保留 deprecated SLAAC 地址。
+
+同一轮还要独立验证第二台 VM 的 [IPv4 主 TUN 路径](#主-tun-协议栈对照)。
+下游 IPv6 的 `opensurge-packet` listener 始终使用自己的用户态协议栈。
+仅通过 IPv6 业务不能证明 `transparent.tun_stack` 已切换。
 
 QUIC-shaped 数据只证明 carrier；受控 HTTP/3 不证明所有协议版本、0-RTT、迁移或公网代理
 组合。Unix 注入单测不代替 BPF/RA。完整运行规则见 [IPv6 契约](../decisions/downstream-ipv6-takeover.md)。
@@ -162,6 +179,36 @@ OMG_PREPARED_MIHOMO_BINARY="$PWD/runtime/tools/bin/mihomo" \
 标准 TUN Lab 关闭系统代理协同。若要证明解决 Network Extension 冲突，需在真实 Mac 上
 保留冲突扩展，记录原 HTTP/HTTPS/PAC/自动发现状态，对比 TUN-only 与协同开关的目标应用
 访问，再 stop 确认恢复。mock `networksetup` 和关闭协同的 Lab 不证明该兼容结论。
+
+### 主 TUN 协议栈对照
+
+按 [Lab 前提](lab-gates.md) 启动 VM 后，用同一个已校验的候选核心依次运行两栈。
+例如测试同口手工旁路时执行以下命令。
+
+```sh
+export OMG_LAB_MIHOMO_BINARY=/absolute/path/to/candidate/mihomo
+sudo -v && OMG_LAB_TUN_STACK=mixed make lab-test-ipv6-same-lan
+sudo -v && OMG_LAB_TUN_STACK=gvisor make lab-test-ipv6-same-lan
+```
+
+同样分别运行 `lab-test-tun`、`lab-test-ipv6-userspace` 和 `lab-test-ipv6-same-wifi`。
+核对每轮 artifact 里的核心架构、版本和 SHA-256。所有 TUN 门槛都要求 CLI 读到
+Mihomo `/configs` 的 TUN 已启用且实际栈与请求一致，见 `tun-stack.jsonl`。
+对照运行前后 PID 和进程启动指纹。显式 reload 和 restart-mihomo 要求更换进程，
+其余阶段出现意外重启即失败，避免自动恢复掩盖崩溃。
+
+三个受控 IPv6 拓扑在原有断言后，通过第二台 VM 分别用 UDP 和 TCP 向网关查询
+相同的 fake A，核对路由和源地址。VM 直接连接该地址，依次验证 DIRECT 与受控
+HTTP CONNECT。源站在返回前核对 `/connections` 的 `DEFAULT-TUN`、IPv4 源地址、
+端口、域名、fake-IP 和出口。额外核对代理只在切换后收到 CONNECT、直连 UDP
+摘要一致。证据分别保存在 `egress/tun-ipv4-direct.json` 和 `egress/tun-ipv4-proxy.json`。
+
+同口手工旁路额外校验 3,256 字节合法 UDP 数据报和之后的 20 次小包往返。
+每种 TCP 出口各记录 10 次新连接的 HTTP 请求时间、单连接上传与下载各三次
+（每次 4 MiB）、四路并发下载总速率，并校验内容。CPU 时间差与 RSS 采样仅覆盖
+Mac 上该 Mihomo 进程，采样窗口含启动 guest 命令、DNS 及业务请求。数据适用于
+同一台机器和同一夹具下的粗略比较，不设硬性性能阈值，不推断公网吞吐。
+UDP 摘要只证明业务完整性，确认实际分片数量仍需独立抓包。
 
 ## Mac 本机模式隔离门槛
 

@@ -37,6 +37,7 @@ type Options struct {
 	NetworkRunner     NetworkRunner
 	ConfigRunner      ConfigurationRunner
 	SleepRunner       SleepPreventionRunner
+	LANShortcutRunner LANShortcutRunner
 	PolicyRunner      PolicyWorkspaceRunner
 	DNSPreviewRunner  CustomDNSPreviewRunner
 	DiscoverNetwork   func(context.Context, string, string) (macosnetwork.Snapshot, error)
@@ -80,6 +81,7 @@ type Server struct {
 	probeConnectivity     func(context.Context, config.Config, ConnectivityTarget) ConnectivityResult
 	trafficSampler        *trafficRateSampler
 	connectionObservation connectionObservationCache
+	neighborHistory       deviceNeighborHistory
 	gatewayStatus         func(context.Context, config.Config) (gateway.Status, error)
 	gatewayActivity       gatewayActivity
 	doctor                *doctorController
@@ -246,7 +248,7 @@ func New(options Options) (*Server, error) {
 			return gateway.New(cfg).Status(ctx)
 		},
 		doctor:          newDoctorController(doctor.Run),
-		mihomoRecovery:  newMihomoRecoveryController(),
+		mihomoRecovery:  newMihomoRecoveryController(store),
 		sleepPrevention: newSleepPreventionController(options.SleepRunner, configPath),
 		token:           token,
 		baseURL:         "http://" + options.Addr,
@@ -254,6 +256,13 @@ func New(options Options) (*Server, error) {
 		bootstraps:      map[string]bootstrapGrant{},
 	}
 	server.lan = newLANAccessController(server)
+	if options.LANShortcutRunner != nil {
+		server.lan.shortcutRunner = options.LANShortcutRunner
+	} else if runner, ok := options.Runner.(LANShortcutRunner); ok {
+		server.lan.shortcutRunner = runner
+	} else {
+		server.lan.shortcutRunner = HelperClient{SocketPath: "/var/run/opensurge/helper.sock"}
+	}
 	return server, nil
 }
 
@@ -346,6 +355,7 @@ func (s *Server) routes(auth func(http.Handler) http.Handler, local bool) http.H
 	mux.Handle("PUT /api/v1/profile-overlay", auth(http.HandlerFunc(s.handleProfileOverlay)))
 	mux.Handle("GET /api/v1/device-policy", auth(http.HandlerFunc(s.handleDevicePolicy)))
 	mux.Handle("PUT /api/v1/device-policy", auth(http.HandlerFunc(s.handleDevicePolicy)))
+	mux.Handle("POST /api/v1/device-policy/rebind", auth(http.HandlerFunc(s.handleDeviceRebind)))
 	mux.Handle("GET /api/v1/devices", auth(http.HandlerFunc(s.handleDevices)))
 	mux.Handle("GET /api/v1/device-traffic", auth(http.HandlerFunc(s.handleDeviceTraffic)))
 	mux.Handle("GET /api/v1/connections", auth(http.HandlerFunc(s.handleConnections)))
@@ -453,7 +463,7 @@ func controlConfigFrom(cfg config.Config, revision string) ControlConfig {
 		DHCP:             DHCPConfigInput{Enabled: cfg.DHCP.Enabled, RangeStart: cfg.DHCP.RangeStart, RangeEnd: cfg.DHCP.RangeEnd, LeaseTime: cfg.DHCP.LeaseTime, Domain: cfg.DHCP.Domain, BypassGateway: cfg.DHCP.BypassGateway, BypassDNS: append([]string{}, cfg.DHCP.BypassDNS...)},
 		DNS:              DNSConfigInput{Listen: cfg.DNS.Listen, Upstream: dnsUpstream, IPv6: cfg.DNS.IPv6},
 		Mihomo:           MihomoConfigInput{StoreFakeIP: &storeFakeIP, SnifferEnabled: &snifferEnabled},
-		Transparent:      TransparentConfigInput{MacTUNIPv6: &macTUNIPv6, Mode: cfg.Transparent.Mode, StrictRoute: cfg.Transparent.TUNStrictRoute, TUNIPv6: cfg.Transparent.TUNIPv6, IPv6SharedL2Ready: cfg.Transparent.IPv6SharedL2Ready},
+		Transparent:      TransparentConfigInput{TUNStack: &cfg.Transparent.TUNStack, MacTUNIPv6: &macTUNIPv6, Mode: cfg.Transparent.Mode, StrictRoute: cfg.Transparent.TUNStrictRoute, TUNIPv6: cfg.Transparent.TUNIPv6, IPv6SharedL2Ready: cfg.Transparent.IPv6SharedL2Ready},
 		LocalSystemProxy: LocalSystemProxyConfigInput{Enabled: cfg.LocalSystemProxy.Enabled},
 		LocalSystemDNS:   &LocalSystemDNSConfigInput{Enabled: cfg.LocalSystemDNS.Enabled},
 		DevicePolicy:     DevicePolicyConfigInput{Enabled: cfg.DevicePolicy.File != "", ProtectedIPv4: append([]string{}, cfg.DevicePolicy.ProtectedIPv4...)},
@@ -937,6 +947,7 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var manualRuntimeStart time.Time
 	if action == "restart-mihomo" {
 		state, exists, stateErr := runtime.LoadState(runtime.NewPaths(cfg).StateFile)
 		if stateErr != nil {
@@ -956,6 +967,11 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "runtime_interrupted", "gateway runtime was interrupted by a system reboot; stop to clean stale state before starting again")
 			return
 		}
+		manualRuntimeStart = state.StartedAt
+		if state.StopRequested {
+			writeError(w, http.StatusConflict, "gateway_stopping", "finish gateway stop cleanup before restarting mihomo")
+			return
+		}
 		if !mihomoRecoveryStageAllowed(cfg.Gateway.Mode, recovery.Stage) {
 			writeError(w, http.StatusConflict, "recovery_precondition", "same-LAN DHCP takeover can restart mihomo only while the gateway is active")
 			return
@@ -970,17 +986,19 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gatewayActivity.update(op)
-	if action == "restart-mihomo" {
-		s.mihomoRecovery.beginManual()
+	if action == "stop" {
+		s.mihomoRecovery.cancelForStop()
+	} else if action == "restart-mihomo" {
+		s.mihomoRecovery.beginManual(manualRuntimeStart)
 	}
 	locked = false
-	go s.runOperationLocked(op, cfg.Gateway.Mode, recovery, startWorkspace, nil)
+	go s.runOperationLocked(context.Background(), op, cfg.Gateway.Mode, recovery, startWorkspace, nil)
 	writeJSON(w, http.StatusAccepted, op)
 }
 
-func (s *Server) runOperationLocked(op Operation, topology string, recoveryBefore RecoveryState, startWorkspace *PolicyWorkspaceInput, completed func(error)) {
+func (s *Server) runOperationLocked(parent context.Context, op Operation, topology string, recoveryBefore RecoveryState, startWorkspace *PolicyWorkspaceInput, completed func(error)) {
 	defer s.lifecycleMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), gatewayOperationTimeout)
+	ctx, cancel := context.WithTimeout(parent, gatewayOperationTimeout)
 	defer cancel()
 	ctx = s.observeOperation(ctx, &op)
 	var err error
@@ -1023,7 +1041,7 @@ func (s *Server) runOperationLocked(op Operation, topology string, recoveryBefor
 	if completed != nil {
 		completed(err)
 	} else if op.Kind == "restart-mihomo" {
-		s.mihomoRecovery.finishManual(err)
+		s.mihomoRecovery.finish(err)
 	}
 }
 
@@ -1908,17 +1926,11 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cfg.Gateway.Mode == config.GatewayModeSameLAN {
-		connections, connectionErr := s.fetchConnections(r.Context(), cfg)
-		neighbors, neighborErr := s.discoverNeighbors(r.Context(), cfg.Gateway.Interface)
-		response.ObservedDevices = observedLANDevices(connections, neighbors, cfg.Gateway.LANIP, cfg.Gateway.LANPrefixLen, desired.Policy.Devices...)
-		observationErrors := []string{}
-		if connectionErr != nil {
-			observationErrors = append(observationErrors, "mihomo connections: "+connectionErr.Error())
+		observed, observationErr := s.observeSameLAN(r.Context(), cfg, desired.Policy.Devices)
+		response.ObservedDevices = observed
+		if observationErr != nil {
+			response.ObservationError = observationErr.Error()
 		}
-		if neighborErr != nil {
-			observationErrors = append(observationErrors, "macOS neighbor table: "+neighborErr.Error())
-		}
-		response.ObservationError = strings.Join(observationErrors, "; ")
 	}
 	ipv6BlockEnabled := cfg.Transparent.TUNIPv6 != config.TUNIPv6Off
 	annotateCompiledDeviceIPv6BlockState(response.Devices, ipv6BlockEnabled)

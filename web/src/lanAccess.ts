@@ -7,6 +7,7 @@ export type LANAccess = LANSettings & {
   schema_version: number; revision: string; password_set: boolean
   state: 'disabled' | 'listening' | 'unavailable'; url?: string; error?: string
   recommended_interface?: string; addresses: LANAddress[]
+  shortcut_url?: string; shortcut_error?: string
 }
 export type BrowserSession = { mode: 'local' | 'lan'; authenticated?: boolean; local_client?: boolean }
 
@@ -48,6 +49,8 @@ export function lanError(cause: unknown): string {
   const messages: Record<string, string> = {
     configuration_invalid: '局域网管理配置无法读取，请在本机重新设置。',
     address_unavailable: '原局域网地址已不可用，请重新选择地址并保存。',
+    address_check_pending: '正在重新检测局域网地址，请稍候。',
+    lan_address_check_failed: '暂时无法确认所选地址，请稍后再保存。',
     lan_address_unavailable: '请选择当前接口上可用的局域网 IPv4 地址。',
     listen_failed: '无法监听管理端口，请检查端口占用或更换端口。',
     lan_unavailable: '局域网管理暂不可用，请在 Mac 上检查设置。',

@@ -227,11 +227,12 @@ type MihomoConfigInput struct {
 
 type TransparentConfigInput struct {
 	// Omitted by legacy clients; preserve the saved preference.
-	MacTUNIPv6        *bool  `json:"mac_tun_ipv6,omitempty"`
-	Mode              string `json:"mode"`
-	StrictRoute       bool   `json:"strict_route"`
-	TUNIPv6           string `json:"tun_ipv6"`
-	IPv6SharedL2Ready bool   `json:"ipv6_shared_l2_ready"`
+	TUNStack          *string `json:"tun_stack,omitempty"`
+	MacTUNIPv6        *bool   `json:"mac_tun_ipv6,omitempty"`
+	Mode              string  `json:"mode"`
+	StrictRoute       bool    `json:"strict_route"`
+	TUNIPv6           string  `json:"tun_ipv6"`
+	IPv6SharedL2Ready bool    `json:"ipv6_shared_l2_ready"`
 }
 
 type LocalSystemProxyConfigInput struct {
@@ -509,10 +510,12 @@ type DevicesResponse struct {
 // is included only when the macOS ARP cache contains a matching neighbor; this
 // remains observation evidence rather than DHCP-backed identity proof.
 type ObservedDevice struct {
-	IP                string `json:"ip"`
-	MAC               string `json:"mac,omitempty"`
-	ActiveConnections int    `json:"active_connections"`
-	NeighborObserved  bool   `json:"neighbor_observed"`
+	IP                string   `json:"ip"`
+	MAC               string   `json:"mac,omitempty"`
+	ActiveConnections int      `json:"active_connections"`
+	NeighborObserved  bool     `json:"neighbor_observed"`
+	MACConflict       bool     `json:"mac_conflict,omitempty"`
+	ObservedMACs      []string `json:"observed_macs,omitempty"`
 }
 
 // DeviceTrafficResponse is a point-in-time aggregation of the currently

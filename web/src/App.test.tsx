@@ -1408,6 +1408,8 @@ describe('OpenSurge app shell', () => {
     expect(advanced.open).toBe(true)
     expect(within(advanced).getByLabelText('上游 DNS')).toBeTruthy()
     expect(within(advanced).getByLabelText('透明代理模式')).toBeTruthy()
+    expect(within(advanced).getByLabelText('TUN 协议栈').hasAttribute('disabled')).toBe(true)
+    expect(within(advanced).getByText(/当前后台服务未提供协议栈/)).toBeTruthy()
     expect(within(advanced).getByText('OpenSurge 会保留并合并：')).toBeTruthy()
     expect(within(advanced).getByText('OpenSurge 自主管理，不保留导入值：')).toBeTruthy()
     const persistence = within(advanced).getByRole('checkbox', { name: '重启后保留 fake-IP 映射' })
@@ -1416,6 +1418,111 @@ describe('OpenSurge app shell', () => {
     await userEvent.click(screen.getByRole('button', { name: '保存网络配置' }))
 
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ mihomo: { store_fake_ip: false, sniffer_enabled: false } })))
+    expect(vi.mocked(api.saveConfig).mock.calls[0][0].transparent).not.toHaveProperty('tun_stack')
+  })
+
+  it('opens the locked advanced TUN field from failed recovery without triggering a network action', async () => {
+    const active = overviewFor('same_lan', 'degraded')
+    vi.mocked(api.overview).mockResolvedValue({
+      ...active, status: { ...active.status, runtime_state: 'active', tun: 'unknown' },
+      mihomo_recovery: { state: 'failed', reason: 'process_missing' },
+    })
+    const config = configFor('same_lan')
+    config.transparent.tun_stack = 'mixed'
+    vi.mocked(api.config).mockResolvedValue(config)
+    window.history.replaceState({}, '', '/connectivity')
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '查看 TUN 协议栈设置' }))
+    expect(window.location.pathname + window.location.hash).toBe('/network#tun-stack')
+    const stack = await screen.findByRole('combobox', { name: 'TUN 协议栈' })
+    expect(stack.closest('details')?.open).toBe(true)
+    expect(stack.hasAttribute('disabled')).toBe(true)
+    expect(document.activeElement).toBe(stack.closest('#tun-stack'))
+    expect(screen.getByText('已保存 mixed · 运行栈未确认')).toBeTruthy()
+    expect(screen.getByText(/停止网关会中断现有连接/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '停止旁路由模式' }).hasAttribute('disabled')).toBe(false)
+    expect(api.gateway).not.toHaveBeenCalled()
+    expect(api.saveConfig).not.toHaveBeenCalled()
+  })
+
+  it('only updates the saved stack on save and waits for an explicit gateway start', async () => {
+    const config = configFor('same_lan')
+    config.transparent.tun_stack = 'mixed'
+    vi.mocked(api.config).mockResolvedValue(config)
+    vi.mocked(api.overview).mockResolvedValue(overviewFor('same_lan', 'stopped'))
+    vi.mocked(api.saveConfig).mockImplementationOnce(async value => ({ ...value, revision: 'new-stack' }))
+    window.history.replaceState({}, '', '/network#tun-stack')
+    render(<App />)
+    const stack = await screen.findByRole('combobox', { name: 'TUN 协议栈' })
+    expect(document.activeElement).toBe(stack)
+    await userEvent.click(stack)
+    expect(screen.getAllByRole('option').map(item => item.dataset.value)).toEqual(['mixed', 'gvisor'])
+    await userEvent.click(screen.getByRole('option', { name: 'gVisor' }))
+    expect(screen.getByText('已保存 mixed · TUN 未运行')).toBeTruthy()
+    const start = screen.getByRole('button', { name: '启动旁路由模式' })
+    expect(start.hasAttribute('disabled')).toBe(true)
+    expect(api.saveConfig).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '保存网络配置' }))
+    expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ transparent: { ...config.transparent, tun_stack: 'gvisor' } }))
+    expect(await screen.findByText('已保存 gvisor · TUN 未运行')).toBeTruthy()
+    expect(start.hasAttribute('disabled')).toBe(false)
+    expect(api.gateway).not.toHaveBeenCalled()
+  })
+
+  it('keeps system when TUN is disabled, then offers it again when re-enabled', async () => {
+    const config = configFor('isolated_lan')
+    config.transparent.tun_stack = 'system'
+    vi.mocked(api.config).mockResolvedValue(config)
+    vi.mocked(api.overview).mockResolvedValue(overviewFor('isolated_lan', 'stopped'))
+    vi.mocked(api.saveConfig).mockImplementationOnce(async value => ({ ...value, revision: 'tun-off' }))
+    window.history.replaceState({}, '', '/network#tun-stack')
+    render(<App />)
+    const stack = await screen.findByRole('combobox', { name: 'TUN 协议栈' })
+    expect(stack.textContent).toContain('system')
+    const mode = screen.getByRole('combobox', { name: '透明代理模式' })
+    await selectOption(mode, 'off')
+    expect(stack.hasAttribute('disabled')).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: '保存网络配置' }))
+    expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ transparent: expect.objectContaining({ mode: 'off', tun_stack: 'system' }) }))
+    await selectOption(mode, 'tun')
+    await selectOption(stack, 'gvisor')
+    await selectOption(stack, 'system')
+    expect(stack.textContent).toContain('system')
+  })
+
+  it('keeps the TUN stack locked until DHCP restoration is complete', async () => {
+    const config = configFor('same_wifi_dhcp')
+    config.transparent.tun_stack = 'mixed'
+    vi.mocked(api.config).mockResolvedValue(config)
+    vi.mocked(api.overview).mockResolvedValue({ ...overview, recovery: { ...overview.recovery, stage: 'router_dhcp_restored' } })
+    window.history.replaceState({}, '', '/network#tun-stack')
+    render(<App />)
+    const stack = await screen.findByRole('combobox', { name: 'TUN 协议栈' })
+    expect(stack.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText(/完成 DHCP 恢复/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存网络配置' }).hasAttribute('disabled')).toBe(true)
+    vi.mocked(api.overview).mockResolvedValue(overviewFor('same_wifi_dhcp', 'stopped'))
+    await userEvent.click(screen.getByRole('button', { name: '将 Mac 恢复为自动 DHCP' }))
+    await waitFor(() => expect(stack.hasAttribute('disabled')).toBe(false))
+    expect(api.gateway).not.toHaveBeenCalled()
+    expect(api.saveConfig).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes saved and observed TUN stacks in English', async () => {
+    const config = configFor('same_lan')
+    config.transparent.tun_stack = 'gvisor'
+    vi.mocked(api.config).mockResolvedValue(config)
+    const active = overviewFor('same_lan', 'running')
+    vi.mocked(api.overview).mockResolvedValue({
+      ...active, ui_preferences: { schema_version: 1, language: 'en' },
+      status: { ...active.status, tun: 'ready', tun_stack: 'mixed', mihomo: 'running' },
+    })
+    window.history.replaceState({}, '', '/network#tun-stack')
+    render(<App />)
+    const stack = await screen.findByRole('combobox', { name: 'TUN stack' })
+    expect(stack.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText('Saved gvisor · Active mixed')).toBeTruthy()
+    expect(stack.closest('details')?.textContent).not.toMatch(/[\u3400-\u9fff]/)
   })
 
   it.each([false, true])('saves the Sniffer master switch from enabled=%s and retains fake-IP persistence', async enabled => {
@@ -1864,7 +1971,22 @@ describe('OpenSurge app shell', () => {
     expect(sourceLibrary && overlayPanel && Boolean(sourceLibrary.compareDocumentPosition(overlayPanel) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
     const file = new File(['proxies: []\nrules:\n  - MATCH,DIRECT\n'], 'home.yaml', { type: 'text/yaml' })
 
-    fireEvent.dragEnter(dropzone, { dataTransfer: { files: [file] } })
+    // Wails' document-level listeners reject file drops when native file drop
+    // is disabled. Reproduce that bubbling before dispatching the drop itself.
+    const rejectNativeDrop = (event: DragEvent) => { if (event.dataTransfer) event.dataTransfer.dropEffect = 'none' }
+    const dragListeners = new AbortController()
+    document.documentElement.addEventListener('dragenter', rejectNativeDrop, { signal: dragListeners.signal })
+    document.documentElement.addEventListener('dragover', rejectNativeDrop, { signal: dragListeners.signal })
+    const dataTransfer = { types: ['Files'], dropEffect: 'none', files: [] }
+    try {
+      fireEvent.dragEnter(dropzone, { dataTransfer })
+      expect(dataTransfer.dropEffect).toBe('copy')
+      dataTransfer.dropEffect = 'none'
+      fireEvent.dragOver(dropzone, { dataTransfer })
+      expect(dataTransfer.dropEffect).toBe('copy')
+    } finally {
+      dragListeners.abort()
+    }
     expect(dropzone.classList.contains('drag-active')).toBe(true)
     expect(screen.getByText('松开即可导入')).toBeTruthy()
     fireEvent.drop(dropzone, { dataTransfer: { files: [file] } })

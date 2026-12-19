@@ -13,8 +13,47 @@ import (
 	"time"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/gateway"
 	"open-mihomo-gateway/internal/mihomo"
 )
+
+func TestHelperClientSendsExpectedRuntimeOnlyForAutomaticRestart(t *testing.T) {
+	dir, err := os.MkdirTemp("", "omg-restart-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "helper.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client := HelperClient{SocketPath: path}
+	start := time.Now().UTC()
+	for _, automatic := range []bool{false, true} {
+		ctx := t.Context()
+		if automatic {
+			ctx = gateway.WithExpectedRuntimeStart(ctx, start)
+		}
+		done := make(chan error, 1)
+		go func() { done <- client.Run(ctx, "restart-mihomo", "/unused/config.yaml") }()
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request HelperRequest
+		decodeErr := json.NewDecoder(conn).Decode(&request)
+		replyErr := json.NewEncoder(conn).Encode(HelperResponse{OK: true})
+		conn.Close()
+		if err := errors.Join(decodeErr, replyErr, <-done); err != nil {
+			t.Fatal(err)
+		}
+		if automatic != (request.ExpectedRuntimeStart != nil) || (automatic && !request.ExpectedRuntimeStart.Equal(start)) {
+			t.Fatalf("automatic=%t, helper received expected runtime %v", automatic, request.ExpectedRuntimeStart)
+		}
+	}
+}
 
 func TestHelperKeepsListeningAfterPreparedRecoveryFailure(t *testing.T) {
 	// Keep the Darwin Unix-socket path below its length limit.

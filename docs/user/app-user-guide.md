@@ -61,6 +61,16 @@ LAN management is off by default. In a build that includes this feature, open
 4. Enter the management password in that device's browser to open the shared
    control panel. The QR contains only the URL; it never carries a password or logs you in.
 
+When **Quick access** is shown, devices using OpenSurge gateway DNS can open
+`http://open.surge`. The browser redirects to the current IP management URL;
+there is no port to type, and signing in is still required. The IP URL and QR code
+remain available. After upgrading, apply or restart the gateway once to generate
+the DNS forwarding configuration. If the shortcut is unavailable, check port 80
+on the Mac and update the Helper, then save LAN settings again. Use the IP URL
+when the gateway is stopped or the device uses external encrypted DNS or the
+engine DNS directly. Alternatively, map `open.surge` to the selected Mac management
+IPv4 in your router DNS.
+
 The endpoint uses HTTP, without transport encryption for passwords or sessions.
 Enable it only on a trusted LAN. This version supports private IPv4 addresses;
 IPv6 management URLs, HTTPS and public access are not provided. The browser can
@@ -178,6 +188,10 @@ Set the downstream and upstream interfaces, Mac gateway IPv4, DHCP pool, and
 upstream DNS. Keep **mihomo TUN** enabled for transparent proxying. Per-device
 policies are enabled by default; register devices and choose their egress on the
 Devices page. Select **保存网络配置** (Save network configuration) to save network settings.
+
+Keep **TUN stack** in **Advanced Mihomo / DNS settings** at the default
+`mixed` for normal use. If Mihomo recovery repeatedly fails, you can
+[switch the TUN stack manually](#switch-the-tun-stack-manually) to troubleshoot.
 
 **Sniffer (domain detection)** is in **Advanced Mihomo / DNS settings** and is
 off by default. If an app uses external encrypted DNS or cached real IPs and
@@ -369,6 +383,32 @@ applied through a gateway reload.
 Proxy health and connectivity tests originate from the gateway Mac. They help
 confirm that the proxy configuration works, but they do not replace DHCP, DNS,
 and TUN validation from a downstream device.
+
+### Switch the TUN stack manually
+
+In the default `mixed` mode, macOS handles TCP and gVisor handles UDP. If
+**Connectivity** reports that automatic Mihomo recovery failed, select
+**Recover Mihomo** to retry with the current configuration. If the problem
+persists, you can try **gVisor** for both TCP and UDP. OpenSurge never
+switches stacks automatically.
+
+1. Select **View TUN stack settings** or go to **Network → Advanced Mihomo /
+   DNS settings → TUN stack**. Opening the setting leaves the gateway and
+   configuration unchanged.
+2. Stop the gateway under **Gateway controls**. **This interrupts existing
+   connections.** For Same-LAN DHCP takeover, also
+   [complete network recovery](#stop-and-restore-the-network) to unlock editing.
+3. Keep **mihomo TUN** enabled, choose **gVisor**, and select **Save network
+   configuration**. Start the gateway again using your network mode. Your
+   choice persists until you change it. Repeat these steps to return to `mixed`.
+4. Reopen the setting and compare **Saved** with **Active**. If you see
+   **Active stack unconfirmed**, check again later or open **Diagnostics**.
+   Saving alone does not confirm which stack is running.
+
+OpenSurge preserves an existing `system` setting. Once you save a different
+stack, the menu offers only `mixed` and **gVisor**. This setting applies to
+Mihomo TUN and leaves PF rule configuration, Tailscale outbound settings,
+and the separate downstream IPv6 path unchanged.
 
 ## Stop and restore the network
 

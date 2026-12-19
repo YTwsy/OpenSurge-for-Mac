@@ -111,9 +111,17 @@ dnsmasq 二进制或未应用策略文件，明确消失的下游接口不再阻
 
 ## Mihomo 内核迁移
 
-当前构建固定为上游 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8` 的
-`1.19.33-opensurge.1`，保留 OpenSurge packet listener 与无原生 IPv6 时的配置隔离补丁。
-已有双架构编译、arm64 隔离真实核心、策略控制及 Unix packet listener 的受控 UDP/身份
+v0.3.4 本地候选核心 `1.19.35-opensurge.1` 在 arm64 上通过了 `mixed` 与 `gvisor`
+三种虚拟下游拓扑、设备出口与 Mac 路由验证。另用直接控制模式演练恢复耗尽、手动
+切栈和冷却期停机。摘要、证据目录、吞吐对照与未测项见
+[协议栈与恢复回归](../../tasks/finished_archived/mihomo-1.19.35-tun-recovery.md)。
+真实 Tailnet、Intel 硬件和 #122 现场流量未复验。
+
+此前构建 `1.19.33-opensurge.2` 在上游 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8`
+和既有 OpenSurge 补丁基础上增加 sing-tun 传输层输入校验。精确 PKG 核心与
+同口拓扑的验证范围见 [#122 回归记录](../../tasks/finished_archived/issue-122-mixed-tun.md)。
+
+前一版 `1.19.33-opensurge.1` 已有双架构编译、arm64 隔离真实核心、策略控制及 Unix packet listener 的受控 UDP/身份
 检查；本地测试包中的同一 arm64 核心现已通过基础 DHCP/DNS/NAT、真实 TUN、本机与
 设备策略，以及三个下游 IPv6 拓扑的 BPF、RA/手工接入和受控 HTTP/3 回归。
 具体版本、制品摘要、失败归因、清理与原网关恢复证据见

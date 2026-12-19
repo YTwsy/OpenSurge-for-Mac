@@ -23,7 +23,8 @@ STAGING="$(mktemp -d "$ARTIFACTS/.build.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 PAYLOAD="$STAGING/payload"
 PKG_SCRIPTS="$STAGING/pkg-scripts"
-APP_ROOT="$PAYLOAD/Library/Application Support/OpenSurge"
+INSTALL_ROOT="/Library/Application Support/OpenSurge"
+APP_ROOT="$PAYLOAD$INSTALL_ROOT"
 LICENSE_ROOT="$APP_ROOT/share/licenses"
 MIHOMO="$STAGING/mihomo"
 GO_BIN="${GO_BIN:-$(command -v go || true)}"
@@ -62,7 +63,15 @@ cd "$ROOT"
 "$GO_BIN" test ./...
 "$GO_BIN" run ./cmd/opensurge-install-config --source "$CONFIG" --validate-package-source
 mkdir -p "$ROOT/bin"
-GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$ROOT/bin/omg" ./cmd/omg
+GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath \
+  -ldflags "-X 'main.defaultConfigPath=$INSTALL_ROOT/config.yaml'" -o "$STAGING/omg" ./cmd/omg
+if [[ "$APP_ARCH" == "$(uname -m)" ]]; then
+  cli_help="$("$STAGING/omg" status -h 2>&1 || true)"
+  grep -Fq "(default \"$INSTALL_ROOT/config.yaml\")" <<<"$cli_help" || {
+    echo "packaged omg must default to the installed gateway config" >&2
+    exit 1
+  }
+fi
 GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$ROOT/bin/opensurge-control" ./cmd/opensurge-control
 GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$ROOT/bin/opensurge-helper" ./cmd/opensurge-helper
 GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$ROOT/bin/opensurge-install-config" ./cmd/opensurge-install-config
@@ -71,10 +80,10 @@ GOOS=darwin GOARCH="$GO_ARCH" CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$ROOT/
 
 mkdir -p "$APP_ROOT/bin" "$APP_ROOT/share" "$LICENSE_ROOT" "$PAYLOAD/Library/PrivilegedHelperTools" "$PAYLOAD/Applications" "$PKG_SCRIPTS"
 ditto --norsrc --noextattr "$ROOT/packaging/pkg-scripts" "$PKG_SCRIPTS"
-install -m 0755 "$ROOT/bin/omg" "$PKG_SCRIPTS/omg-recovery"
+install -m 0755 "$STAGING/omg" "$PKG_SCRIPTS/omg-recovery"
 install -m 0755 "$MIHOMO" "$APP_ROOT/bin/mihomo"
 install -m 0755 "$DNSMASQ" "$APP_ROOT/bin/dnsmasq"
-install -m 0755 "$ROOT/bin/omg" "$APP_ROOT/bin/omg"
+install -m 0755 "$STAGING/omg" "$APP_ROOT/bin/omg"
 install -m 0755 "$ROOT/bin/opensurge-install-config" "$APP_ROOT/bin/opensurge-install-config"
 install -m 0755 "$ROOT/bin/opensurge-network" "$APP_ROOT/bin/opensurge-network"
 install -m 0755 "$ROOT/bin/opensurge-control" "$APP_ROOT/share/opensurge-control"

@@ -7,6 +7,7 @@ import type { ConnectivityResponse, Overview } from '../types'
 vi.mock('../api', () => ({ api: { connectivity: vi.fn(), testConnectivity: vi.fn(), gateway: vi.fn() }, waitForOperation: vi.fn() }))
 
 import { api, waitForOperation } from '../api'
+import { activateLanguage, prepareLanguage } from '../i18n'
 import { ConnectivityPage } from './ConnectivityPage'
 
 const catalog: ConnectivityResponse = {
@@ -46,7 +47,7 @@ describe('ConnectivityPage', () => {
     vi.mocked(waitForOperation).mockResolvedValue({ id: 'restart-1', kind: 'restart-mihomo', state: 'succeeded' } as never)
   })
 
-  afterEach(() => { cleanup(); vi.clearAllMocks() })
+  afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); activateLanguage('zh-Hans') })
 
   it('runs the applied-path catalog and exposes reachability plus route evidence', async () => {
     render(<ConnectivityPage overview={running} onChanged={onChanged} />)
@@ -95,12 +96,38 @@ describe('ConnectivityPage', () => {
     render(<ConnectivityPage overview={degraded} onChanged={onChanged} />)
     await screen.findByText('百度')
     const restart = screen.getByRole('button', { name: '恢复 Mihomo' })
+    expect(screen.getByText(/手动恢复会验证并沿用已生效的配置/).textContent).toContain('Mac 的 IPv4 地址与路由器设置保持不变')
     expect(restart.classList.contains('primary')).toBe(true)
     await userEvent.click(restart)
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('尝试先恢复 DNS 再重新接管'))
     await waitFor(() => expect(api.gateway).toHaveBeenCalledWith('restart-mihomo'))
     expect(waitForOperation).toHaveBeenCalledWith('restart-1')
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(api.testConnectivity).not.toHaveBeenCalled()
+  })
+
+  it('explains managed DNS and proxy recovery in English and respects cancellation', async () => {
+    await prepareLanguage('en')
+    activateLanguage('en')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const openStack = vi.fn()
+    render(<ConnectivityPage overview={{
+      ...running,
+      status: { ...running.status, gateway: 'degraded', mihomo: 'stopped', runtime_state: 'active', tun: 'stopped' },
+      mihomo_recovery: { state: 'failed', reason: 'process_missing' },
+    }} onChanged={onChanged} onOpenTunStack={openStack} />)
+    const retry = await screen.findByRole('button', { name: 'Recover Mihomo' })
+    const notice = retry.closest('[role="status"]')!
+    expect(notice.textContent).toContain('IPv4 address and router settings unchanged')
+    expect(notice.textContent).not.toMatch(/[\u3400-\u9fff]/)
+    await userEvent.click(retry)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('restore DNS before taking it over again'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('restore any system proxy settings it manages'))
+    expect(api.gateway).not.toHaveBeenCalled()
+    expect(openStack).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'View TUN stack settings' }))
+    expect(openStack).toHaveBeenCalledOnce()
+    expect(api.gateway).not.toHaveBeenCalled()
   })
 
   it('offers recovery when the local mihomo controller refuses connections even if the PID is still alive', async () => {
@@ -115,17 +142,38 @@ describe('ConnectivityPage', () => {
     expect((screen.getByRole('button', { name: '检测全部' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('suppresses the manual recovery card while the backend is observing or recovering', async () => {
+  it('shows the retry policy during automatic recovery and clears the notice when stopped', async () => {
     const automatic = {
       ...running,
       status: { ...running.status, gateway: 'degraded', mihomo: 'stopped', runtime_state: 'active' },
       mihomo_recovery: { state: 'recovering', reason: 'process_missing' },
     } as Overview
-    render(<ConnectivityPage overview={automatic} onChanged={onChanged} />)
+    const { rerender } = render(<ConnectivityPage overview={automatic} onChanged={onChanged} onOpenTunStack={vi.fn()} />)
     await screen.findByText('百度')
     expect(screen.queryByRole('button', { name: '恢复 Mihomo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '查看 TUN 协议栈设置' })).toBeNull()
     expect(screen.getByText('正在自动恢复 Mihomo')).toBeTruthy()
+    expect(screen.getByText(/10 秒和 30 秒/)).toBeTruthy()
     expect((screen.getByRole('button', { name: '检测全部' }) as HTMLButtonElement).disabled).toBe(true)
+
+    rerender(<ConnectivityPage overview={{
+      ...automatic,
+      status: { ...automatic.status, gateway: 'stopped', runtime_state: 'none' },
+    }} onChanged={onChanged} />)
+    expect(screen.queryByText('正在自动恢复 Mihomo')).toBeNull()
+    expect(screen.queryByRole('button', { name: '恢复 Mihomo' })).toBeNull()
+  })
+
+  it('keeps the existing recovery action without suggesting a stack change when TUN is off', async () => {
+    render(<ConnectivityPage overview={{
+      ...running,
+      status: { ...running.status, gateway: 'degraded', mihomo: 'stopped', runtime_state: 'active', tun: 'disabled' },
+      mihomo_recovery: { state: 'failed', reason: 'process_missing' },
+    }} onChanged={onChanged} onOpenTunStack={vi.fn()} />)
+    await screen.findByText('百度')
+    expect(screen.getByRole('button', { name: '恢复 Mihomo' })).toBeTruthy()
+    expect(screen.queryByText(/TUN 协议栈/)).toBeNull()
+    expect(api.gateway).not.toHaveBeenCalled()
   })
 
   it('blocks mihomo-only recovery for a runtime interrupted by system reboot', async () => {
