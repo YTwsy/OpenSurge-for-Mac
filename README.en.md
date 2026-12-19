@@ -632,9 +632,14 @@ config file.
 
 ## Development workflow
 
-Use `make test` as the fast default gate. CI currently runs this unit-test gate
-only, so ordinary pushes and pull requests do not need host networking,
-passwordless sudo, Lima, or socket_vmnet.
+Run `make test` locally for quick feedback. On a development branch, CI runs
+when you open or update a pull request. New commits cancel older checks still
+running for that PR. Pushes to `master`, `codex/release-v*` and all tags
+trigger independent CI runs.
+
+CI runs the Go and Lab unit tests, tests and builds the Web UI, and builds the
+desktop app for Apple Silicon and Intel. These checks require no host network
+takeover, passwordless sudo, Lima or socket_vmnet.
 
 Run `make lab-test` locally before committing or reviewing high-risk network
 changes. This includes changes to DHCP, DNS, mihomo startup/config rendering,
