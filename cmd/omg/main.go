@@ -85,6 +85,10 @@ func run(args []string) int {
 		lifecycleAction = startGatewayConfig
 	case "stop":
 		lifecycleAction = stopGatewayConfig
+	case "upgrade-check":
+		lifecycleAction = gateway.CheckUpgradeConfig
+	case "upgrade-stop":
+		lifecycleAction = gateway.StopForUpgradeConfig
 	case "reload":
 		lifecycleAction = reloadGatewayConfig
 	case "restart-mihomo":

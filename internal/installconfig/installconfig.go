@@ -63,7 +63,9 @@ func Prepare(sourcePath, root string) (config.Config, error) {
 // EnableDevicePolicy upgrades a legacy installed configuration that has no
 // policy path. Existing configured paths and policy documents are preserved.
 func EnableDevicePolicy(configPath string) error {
-	cfg, err := config.LoadRuntime(configPath)
+	// A repair install with an existing policy path performs no migration.
+	// Invalid settings for the next start must remain editable in the new app.
+	cfg, err := config.LoadRecovery(configPath)
 	if err != nil {
 		return err
 	}

@@ -270,7 +270,7 @@ acceptance remain separate gates.
 
 `tests/packaging/test_installer.py` 仅在自己的临时目录运行脚本副本，将硬编码安装路径
 重定位，并用假系统命令代替 launchd、权限变更、睡眠设置与 receipt 操作。它覆盖首次
-seed、升级保留、恢复阻断、失败停止，以及保留数据 / 彻底卸载。该门槛不触碰已安装 App。
+seed、升级保留、预检阻断、失败停止、保留数据卸载后重装和彻底卸载。该门槛不触碰已安装 App。
 
 在可恢复的测试安装中按受影响范围检查：
 

@@ -39,7 +39,9 @@ applied config、mihomo/dnsmasq、runtime 与 broker 位于 root-owned 的 `/Lib
 安装包中的 `omg` 默认读取 `/Library/Application Support/OpenSurge/config.yaml`，可从任意目录运行。
 源码开发构建默认读取 `examples/config.example.yaml`。两种构建都可用 `--config` 显式选择配置。
 
-preinstall 的 recovery 门禁只接受 `idle`、`complete`、`complete_static`。先停止精确安装路径中的 Swift / Wails 宿主，再循环 bootout 用户 Control Service 并重扫可信 PID；等待中迟到的 bootstrap 也要清理。开发副本和 Preview 不属于升级进程处理范围。随后使用**新包脚本目录携带的** `omg-recovery stop` 处理旧 runtime，按 ownership marker 释放睡眠接管，最后 bootout Helper。无法停止宿主、恢复未完成或网关清理失败时，都在覆盖 payload 前终止。
+从 v0.3.5 起，preinstall 不读取、改写或删除用户 DHCP 恢复文件。存在已安装配置时，即使旧 CLI 已被卸载，也使用**新包脚本目录携带的** `omg-recovery upgrade-check` 在停止 GUI 前预检；缺少配置且有网关、准备态引擎或系统 DNS 的恢复记录时拒绝当作首次安装。预检在生命周期锁内识别开机归属和进程身份。仍在提供 DHCP 时要求用户先停止网关。跨开机状态沿用原有的中断清理规则。
+
+先停止精确安装路径中的 Swift / Wails 宿主，再循环 bootout 用户 Control Service 并重扫可信 PID；等待中迟到的 bootstrap 也要清理。开发副本和 Preview 不属于升级进程处理范围。随后在 `omg-recovery upgrade-stop` 的同一次生命周期锁内复检并清理，按 ownership marker 释放睡眠接管，最后 bootout Helper。无法停止宿主、身份不明或清理失败时在覆盖 payload 前终止。用户在新版网络页继续恢复，安装器不修改 Mac 的 IPv4 获取方式或声称路由器 DHCP 已恢复。
 
 postinstall 只在首次安装 seed managed 配置，不携带工作区 profile/device-policy 路径；安装版随后按设备策略契约初始化自己的空策略文件。升级保留 config、来源、凭据、设备策略和 runtime；落盘后移除旧 `/Applications/OpenSurge Menu Bar.app`。
 

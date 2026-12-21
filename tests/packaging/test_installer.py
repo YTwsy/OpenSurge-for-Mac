@@ -47,7 +47,8 @@ elif name == 'opensurge-install-config':
 elif name == 'omg':
     print(json.dumps({'gateway': os.environ.get('FIXTURE_GATEWAY', 'stopped')}))
 elif name == 'omg-recovery':
-    sys.exit(int(os.environ.get('FIXTURE_STOP_EXIT', '0')))
+    key = 'FIXTURE_CHECK_EXIT' if args[0] == 'upgrade-check' else 'FIXTURE_STOP_EXIT'
+    sys.exit(int(os.environ.get(key, '0')))
 else:
     raise SystemExit('unexpected command: ' + name)
 '''
@@ -126,22 +127,63 @@ class InstallerScripts(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_upgrade_recovery_guard_and_cleanup_order(self):
-        for stage in ('prepared', 'gateway_stopped_waiting_router_dhcp', 'unknown'):
-            self.write(self.user / 'recovery.json', json.dumps({'stage': stage}))
-            calls = self.run_script('preinstall', expected=2)
-            self.assertFalse(any(c[0] in ('launchctl', 'omg-recovery', 'pmset') for c in calls))
-        for stage in ('idle', 'complete', 'complete_static'):
+        for stage in ('idle', 'complete', 'complete_static', 'prepared', 'applying_static',
+                      'mac_static', 'router_dhcp_disabled_confirmed', 'gateway_active',
+                      'client_validated', 'client_validation_skipped', 'unknown',
+                      'gateway_stopped_waiting_router_dhcp', 'router_dhcp_restored'):
             self.log.write_text('')
             self.write(self.user / 'recovery.json', json.dumps({'stage': stage}))
             self.write(self.system / 'runtime/sleep-prevention-owned', 'owned')
             calls = self.run_script('preinstall')
             actions = [c for c in calls if c[0] in ('launchctl', 'omg-recovery', 'pmset')]
             self.assertEqual(actions, [
+                ['omg-recovery', 'upgrade-check', '--config', str(self.system / 'config.yaml')],
                 ['launchctl', 'bootout', 'gui/501/com.opensurge.control'],
-                ['omg-recovery', 'stop', '--config', str(self.system / 'config.yaml')],
+                ['omg-recovery', 'upgrade-stop', '--config', str(self.system / 'config.yaml')],
                 ['pmset', '-a', 'disablesleep', '0'],
                 ['launchctl', 'bootout', 'system/com.opensurge.helper']])
             self.assertEqual((self.system / 'config.yaml').read_text(), 'fixture: existing\n')
+
+            self.assertEqual(json.loads((self.user / 'recovery.json').read_text()), {'stage': stage})
+
+    def test_active_dhcp_or_invalid_runtime_blocks_before_control_shutdown(self):
+        calls = self.run_script('preinstall', expected=2, FIXTURE_CHECK_EXIT='1')
+        self.assertEqual([c[1] for c in calls if c[0] == 'omg-recovery'], ['upgrade-check'])
+        self.assertFalse(any(c[0] in ('launchctl', 'kill', 'pmset') for c in calls))
+
+    def test_missing_config_with_runtime_is_not_a_fresh_install(self):
+        (self.system / 'config.yaml').unlink()
+        self.write(self.system / 'runtime/state.json', '{}')
+        calls = self.run_script('preinstall', expected=2)
+        self.assertFalse(any(c[0] in ('launchctl', 'kill', 'pmset') for c in calls))
+
+    def test_keep_data_then_reinstall_preserves_interrupted_recovery(self):
+        for original in ('{"stage":"prepared"}', '{"stage":"gateway_stopped_waiting_router_dhcp"}',
+                         '{"stage":"gateway_active"}', '{"stage":'):
+            with self.subTest(original=original):
+                path = self.user / 'recovery.json'
+                self.write(path, original)
+                card = self.user / 'WIFI-DHCP-RECOVERY-CARD.txt'
+                self.write(card, 'original network details')
+                self.write(self.system / 'bin/omg', (self.bin / 'omg').read_text(), executable=True)
+                self.run_script('uninstall-gui.sh', '--keep-data')
+                self.assertFalse((self.system / 'bin/omg').exists())
+                self.log.write_text('')
+                calls = self.run_script('preinstall')
+                self.assertEqual([c[1] for c in calls if c[0] == 'omg-recovery'], ['upgrade-check', 'upgrade-stop'])
+                # Simulate PackageKit replacing the executable payload.
+                for name in ('omg', 'opensurge-install-config'):
+                    self.write(self.system / 'bin' / name, (self.bin / name).read_text(), executable=True)
+                for name in ('com.opensurge.control.plist', 'com.opensurge.helper.plist'):
+                    self.write(self.system / 'share' / name, (REPO / 'packaging/launchd' / name).read_text())
+                self.write(self.system / 'share/config.yaml', 'fixture: example')
+                self.write(self.system / 'share/opensurge-control', 'new control', executable=True)
+                self.run_script('postinstall')
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(card.read_text(), 'original network details')
+                self.assertEqual((self.user / 'credentials').read_text(), 'fixture-only credentials')
+                self.assertEqual((self.user / 'bin/opensurge-control').read_text(), 'new control')
+                self.assertEqual((self.system / 'config.yaml').read_text(), 'fixture: existing\n')
 
     def test_failed_gateway_cleanup_preserves_helper_and_sleep_marker(self):
         calls = self.run_script('preinstall', expected=9, FIXTURE_STOP_EXIT='9')
