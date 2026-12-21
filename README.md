@@ -238,7 +238,9 @@ gh attestation verify OpenSurge-for-Mac-*-x86_64-unsigned.pkg \
 打开 **OpenSurge**。安装过程会启动本地 helper 与 Control Service，但网关
 仍保持停止，只有在控制面中明确操作才会启动。
 
-pkg 升级会在同一 LAN DHCP 恢复未完成时拒绝执行。替换 payload 前，preinstall 先停止
+从 v0.3.5 起，升级和保留数据重装会保留未完成的 DHCP 恢复资料。若 OpenSurge 仍在
+提供 DHCP，请先在网络设置中停止网关。升级后回到该页面继续恢复。安装器无法确认
+运行状态或安全清理失败时会中止。通过预检后，preinstall 先停止
 菜单栏 App 以阻断 Control Service 自动唤醒，再卸载用户级 Control Service；随后使用
 新安装包自带的当前版本恢复 CLI 读取已安装配置并安全清理网关，最后
 卸载 root helper。升级会保留现有配置、导入源、策略数据和 runtime 历史；只有首次安装

@@ -47,6 +47,25 @@ Prerelease builds display their complete `rc.N` version. They are not offered an
 older stable release, while the stable release with the same base version is
 still detected when it becomes available.
 
+### Upgrade or reinstall after interrupted recovery
+
+If OpenSurge serves DHCP, plan for client connectivity before stopping the
+gateway in **Network Settings**. Run the v0.3.5 installer directly, including
+after a keep-data uninstall. Recovery records remain available. The gateway
+stays stopped after installation. Resume recovery in **Network Settings**.
+
+If a static IPv4 change was interrupted or an older version left a prepared
+record, check that you are on the original network before retrying. For damaged
+or incomplete records, manually check router DHCP, Mac IPv4 and DNS. Make sure
+other devices have DHCP or static addresses before archiving on the Mac.
+Archiving copies the original records to
+`~/Library/Application Support/OpenSurge/recovery-archive-*` and ends the
+workflow without changing settings or verifying client connectivity.
+
+If installation fails, open Installer's log from the Window menu and search
+for `OpenSurge`, `upgrade-check` and `upgrade-stop`. Redact usernames, network
+addresses and credentials before sharing. Keep the runtime records and card.
+
 ## Manage from another LAN device
 
 LAN management is off by default. In a build that includes this feature, open

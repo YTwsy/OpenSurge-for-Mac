@@ -276,7 +276,10 @@ open **OpenSurge** from `/Applications`. Installation starts the local
 helper and Control Service, but the gateway remains stopped until you explicitly
 start it from the control plane.
 
-Package upgrades refuse to run while same-LAN DHCP recovery is incomplete.
+Starting with v0.3.5, upgrades and keep-data reinstalls preserve pending DHCP
+recovery. If OpenSurge still serves DHCP, stop the gateway in Network Settings
+first. Continue recovery there after installation. Unsafe or inconclusive
+runtime cleanup blocks replacement.
 Before replacing payload files, preinstall stops the menu bar app so it cannot
 wake the Control Service, then unloads the user Control Service, runs the
 current-version recovery CLI embedded in the new package against the installed
