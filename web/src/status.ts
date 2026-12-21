@@ -60,6 +60,8 @@ export function takeoverLabel(status?: string) {
 export function recoveryLabel(stage: string) {
   const label = ({
     prepared: '恢复资料已准备',
+    applying_static: '固定 IPv4 设置待核对',
+    review_required: '需要人工核对网络设置',
     mac_static: 'Mac 已使用固定 IPv4',
     router_dhcp_disabled_confirmed: '路由器 DHCP 已关闭',
     gateway_active: 'OpenSurge 已接管',

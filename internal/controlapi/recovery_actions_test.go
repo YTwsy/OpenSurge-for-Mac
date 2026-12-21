@@ -14,6 +14,7 @@ import (
 
 	"open-mihomo-gateway/internal/config"
 	"open-mihomo-gateway/internal/gateway"
+	"open-mihomo-gateway/internal/macosnetwork"
 	"open-mihomo-gateway/internal/mihomo"
 )
 
@@ -188,7 +189,7 @@ func TestDHCPProbeIgnoresUnappliedPolicyAndDeploymentErrors(t *testing.T) {
 	if err := os.WriteFile(server.configPath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryMacStatic, Required: true}); err != nil {
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryMacStatic, Required: true, NetworkSnapshot: &macosnetwork.Snapshot{NetworkService: "Wi-Fi", Interface: "en0"}}); err != nil {
 		t.Fatal(err)
 	}
 	response := performAuthorized(server, http.MethodPost, "/api/v1/network/dhcp-probe", nil)

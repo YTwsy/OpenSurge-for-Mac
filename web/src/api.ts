@@ -98,6 +98,7 @@ export const api = {
   gatewayPlan: (routerDHCPDisabled = false) => request<GatewayPlan>('/api/v1/gateway/plan', { method: 'POST', body: JSON.stringify({ router_dhcp_disabled: routerDHCPDisabled }) }),
   recovery: (stage: string) => request('/api/v1/recovery', { method: 'POST', body: JSON.stringify({ stage }) }),
   prepareRecovery: () => request('/api/v1/recovery/prepare', { method: 'POST', body: JSON.stringify({}) }),
+  archiveRecovery: () => request('/api/v1/recovery/archive', { method: 'POST', body: JSON.stringify({ confirmed: true }) }),
   discardRecovery: () => request('/api/v1/recovery/discard', { method: 'POST' }),
   abandonTakeover: () => request('/api/v1/recovery/abandon-takeover', { method: 'POST' }),
   applyStatic: () => request('/api/v1/network/apply-static', { method: 'POST' }),

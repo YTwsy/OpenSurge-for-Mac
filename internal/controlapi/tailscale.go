@@ -2,6 +2,7 @@ package controlapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -62,7 +63,7 @@ func (s *Server) handleTailscale(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("running gateway did not reload the Tailscale configuration")
 	}
 	if err != nil && gatewayActive {
-		s.recordReloadRecoveryFailure(cfg.Gateway.Mode, recovery, err, result.Rollback)
+		err = errors.Join(err, s.recordReloadRecoveryFailure(cfg.Gateway.Mode, recovery, err, result.Rollback))
 	}
 	s.finishOperation(operation, err)
 	if err != nil {

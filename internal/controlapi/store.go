@@ -138,7 +138,16 @@ func (s *Store) Recovery() (RecoveryState, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return RecoveryState{SchemaVersion: SchemaVersion, Stage: RecoveryIdle}, nil
 	}
-	return state, err
+	if err != nil {
+		// Never act on the partially decoded fields of a damaged journal.
+		return RecoveryState{}, err
+	}
+	// Older versions could have already changed the Mac while still reporting
+	// prepared. Retain their bytes and require retry or explicit review.
+	if state.Stage == RecoveryPrepared && !state.StaticIntentTracked {
+		state.Stage, state.Required = RecoveryApplyingStatic, true
+	}
+	return state, nil
 }
 
 func (s *Store) SaveRecovery(state RecoveryState) error {
@@ -208,7 +217,7 @@ func (s *Store) DiscardPreparedRecovery(topology string) error {
 	if err := readJSON(filepath.Join(s.dir, "recovery.json"), &current); err != nil {
 		return err
 	}
-	if current.Stage != RecoveryPrepared {
+	if current.Stage != RecoveryPrepared || !current.StaticIntentTracked {
 		return fmt.Errorf("only prepared recovery data can be discarded")
 	}
 	if err := s.saveRecoveryLocked(RecoveryState{SchemaVersion: SchemaVersion, Stage: RecoveryIdle, Topology: topology}); err != nil {

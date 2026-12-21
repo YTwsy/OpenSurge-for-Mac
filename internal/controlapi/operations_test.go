@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"open-mihomo-gateway/internal/gateway"
+	"open-mihomo-gateway/internal/macosnetwork"
 )
 
 func TestOperationProgressPersistsPhaseAndNoticesUntilCompletion(t *testing.T) {
@@ -53,7 +54,7 @@ func TestOperationProgressPersistsPhaseAndNoticesUntilCompletion(t *testing.T) {
 
 func TestFirstGatewayStartExposesProgressBeforeCompleting(t *testing.T) {
 	server := newTestServer(t)
-	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true}); err != nil {
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true, NetworkSnapshot: &macosnetwork.Snapshot{NetworkService: "Wi-Fi", Interface: "en0"}}); err != nil {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})

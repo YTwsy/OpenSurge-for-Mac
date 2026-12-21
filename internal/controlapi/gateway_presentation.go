@@ -106,7 +106,7 @@ func (s *Server) observeGateway(ctx context.Context, cfg config.Config) (gateway
 		before := s.gatewayActivity.snapshot()
 		busyBefore, lockErr := gateway.LifecycleOperationInProgress(cfg)
 		status, statusErr := s.gatewayStatus(ctx, cfg)
-		recovery, _ := s.store.Recovery()
+		recovery := s.recoveryView(cfg)
 		after := s.gatewayActivity.snapshot()
 		busyAfter, afterErr := gateway.LifecycleOperationInProgress(cfg)
 		changed := before.generation != after.generation || busyBefore != busyAfter

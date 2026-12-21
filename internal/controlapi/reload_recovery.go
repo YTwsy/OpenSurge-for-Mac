@@ -82,9 +82,9 @@ func restorePreviousGateway(ctx context.Context, cfg config.Config, configRestor
 	return result, recoveryErr
 }
 
-func (s *Server) recordReloadRecoveryFailure(topology string, recoveryBefore RecoveryState, reloadErr error, rollback *ConfigurationRollback) {
+func (s *Server) recordReloadRecoveryFailure(topology string, recoveryBefore RecoveryState, reloadErr error, rollback *ConfigurationRollback) error {
 	if topology != config.GatewayModeSameWiFiDHCP {
-		return
+		return nil
 	}
 	recoveryBefore.Topology = topology
 	recoveryBefore.Required = true
@@ -125,5 +125,5 @@ func (s *Server) recordReloadRecoveryFailure(topology string, recoveryBefore Rec
 		note = "gateway reload failed; degraded runtime remains; stop and complete cleanup before retrying start or recovering the LAN"
 	}
 	appendRecoveryNote(&recoveryBefore, note+": "+reloadErr.Error())
-	_ = s.store.SaveRecovery(recoveryBefore)
+	return s.store.SaveRecovery(recoveryBefore)
 }

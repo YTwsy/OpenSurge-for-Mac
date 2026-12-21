@@ -7,7 +7,7 @@
 `/api/v1/recovery` 持久化以下受验证状态机：
 
 ```text
-idle -> prepared -> mac_static -> router_dhcp_disabled_confirmed
+idle -> prepared -> applying_static -> mac_static -> router_dhcp_disabled_confirmed
      -> gateway_active [-> client_validated | client_validation_skipped]
      -> gateway_stopped_waiting_router_dhcp
         -> router_dhcp_restored -> complete | complete_static
@@ -56,13 +56,29 @@ Mac 执行 `networksetup -setdhcp` 后，DHCP 租约与 router 字段可能短�
 网络页必须直接显示持久化 `network_snapshot` 中的原始 IPv4、路由器、DNS、网络服务、
 接口与掩码，并通过受认证的 `GET /api/v1/recovery/card` 提供中文恢复卡查看与下载。
 `prepared` 阶段允许调用 `POST /api/v1/recovery/discard` 销毁快照和离线卡并回到 `idle`；
-一旦进入 `mac_static`，这条无网络动作的捷径必须硬拒绝。停止后的人工兜底只能从
+一旦进入 `applying_static`，这条无网络动作的捷径必须硬拒绝。停止后的人工兜底只能从
 `gateway_stopped_waiting_router_dhcp` 进入，并且必须调用 privileged `SetDHCP` 成功后才
 写入 `complete`。独立的 `keep-static` 动作只允许从
 `gateway_stopped_waiting_router_dhcp` / `router_dhcp_restored` 进入 `complete_static`；它不
 冒充 DHCP 恢复，也不触发任何网络 runner。
 
 路由器地址为有效 IPv4 时，界面提供 HTTP 管理页链接；关闭和恢复 DHCP 阶段显示通用 LAN / 网络设置 / DHCP 服务器路径，以及无法自动发现路由器时的 fallback。
+
+## 升级和中断恢复（v0.3.5）
+
+新预备记录设置 `static_intent_tracked`，调用 SetManual 前先原子写入 `applying_static`。
+回读、路由器可达性或最终落盘失败时，保留快照与离线卡并允许重试。旧版未标记的
+`prepared` 在读取时按 `applying_static` 展示，原文件保留。重试前检查服务、接口、
+掩码和路由器是否仍匹配。只有新版尚未执行 SetManual 的预备阶段可以直接丢弃或用配置保存清除。
+
+网关 stop 仅从三个运行阶段进入等待恢复。重复 stop 保留其余阶段。Control Service 启动时，
+仅在未检测到生命周期操作、网关明确 stopped、runtime_state 为 none 且独立读取无 state 时
+补记安装器或 CLI 完成的停机。不会探测 OFFER 或修改 Mac 设置。网络恢复写操作与网关动作互斥。
+
+不完整、未知或与拓扑及接口不匹配的资料显示 `review_required`。该提示和
+`applying_static` 仅可在本机通过已认证的 `POST /api/v1/recovery/archive` 显式提交
+`{"confirmed":true}`。先复核网关已停止，再将原始 JSON 和已有离线卡备份到用户目录下独立的
+`recovery-archive-*`，成功后写回带说明的 idle。归档不执行网络操作，不能用作 DHCP 恢复证据。
 
 ## 固定 IPv4 的回读确认
 
