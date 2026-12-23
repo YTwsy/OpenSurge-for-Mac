@@ -52,11 +52,21 @@ esac
 state="$FIXTURE_FS/$service"
 case "$1" in
   print-disabled)
+    if [[ "$service" == "${FIXTURE_OVERRIDE_DENIED:-}" ]]; then exit 77; fi
+    if [[ "$service" == "${FIXTURE_OVERRIDE_EMPTY:-}" ]]; then exit 0; fi
+    echo 'disabled services = {'
     echo '"com.opensurge.unrelated" => disabled'
     echo "\"com.opensurge.$service.other\" => disabled"
     value=enabled
     if [[ "$service" == "${FIXTURE_DISABLED:-}" || -f "$state.disabled" ]]; then value=disabled; fi
-    echo "\"com.opensurge.$service\" => $value"
+    if [[ "$service" != "${FIXTURE_OVERRIDE_DEFAULT:-}" ]]; then
+      echo "\"com.opensurge.$service\" => ${FIXTURE_OVERRIDE_VALUE:-$value}"
+    fi
+    echo '}'
+    ;;
+  enable)
+    [[ "$2" == "system/com.opensurge.helper" || "$2" == "gui/501/com.opensurge.control" ]] || exit 2
+    mv "$state.disabled" "$state.enabled"
     ;;
   print)
     if [[ "$service" == "${FIXTURE_UNREADABLE:-}" ]]; then exit 77; fi

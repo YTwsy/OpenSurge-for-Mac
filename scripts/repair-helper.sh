@@ -1,5 +1,5 @@
 #!/bin/bash
-# This is the only elevated action exposed by Installation Repair. All inputs
+# Installed helper registration only. Enabling requires separate consent. Inputs
 # are fixed, root-owned system paths. Never consume console-user data here.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin

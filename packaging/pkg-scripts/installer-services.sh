@@ -2,18 +2,36 @@
 # Sourced by both PKG scripts. Never override launchd policy or log a full
 # launchctl dump (it can include environment variables and unrelated jobs).
 
-opensurge_check_enabled() {
+# No matching record in a valid list means launchd's default applies. Never
+# treat a failed or unrecognizable query as confirmation that enable worked.
+opensurge_override() {
   local target="$1" overrides
-  if ! overrides="$(/bin/launchctl print-disabled "${target%/*}" 2>/dev/null)"; then
+  overrides="$(/bin/launchctl print-disabled "${target%/*}" 2>/dev/null)" || return 1
+  awk -v label="\"${target##*/}\"" '
+    /^[[:space:]]*disabled services = \{/ { list=1 }
+    list && /^[[:space:]]*}/ { complete=1 }
+    $1 == label {
+      if (seen++ || $2 != "=>") invalid=1
+      else if ($3 == "disabled" || $3 == "true") state="disabled"
+      else if ($3 == "enabled" || $3 == "false") state="enabled"
+      else invalid=1
+    }
+    END {
+      if (invalid || (!seen && !complete)) exit 1
+      print (seen ? state : "default")
+    }
+  ' <<<"$overrides"
+}
+
+opensurge_check_enabled() {
+  local target="$1" state
+  if ! state="$(opensurge_override "$target")"; then
     echo "OpenSurge: $target cannot query disabled services; will verify registration directly." >&2
     return 0
   fi
-  if awk -v label="\"${target##*/}\"" '
-    $1 == label && $2 == "=>" && ($3 == "disabled" || $3 == "true") { found=1 }
-    END { exit !found }
-  ' <<<"$overrides"; then
+  if [[ "$state" == disabled ]]; then
     REPAIR_STEP=disabled
-    echo "OpenSurge: $target is disabled. Review System Settings > General > Login Items & Extensions > Allow in the Background or contact your administrator, then retry." >&2
+    echo "OpenSurge: $target is disabled. Use Installation Repair to authorize enabling it, or review System Settings > General > Login Items & Extensions. Then retry the package." >&2
     return 1
   fi
 }

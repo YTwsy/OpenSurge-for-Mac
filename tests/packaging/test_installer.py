@@ -323,6 +323,62 @@ class InstallerScripts(unittest.TestCase):
         calls = self.run_script('postinstall')
         self.assertFalse(any(c[0] == 'repair-ui' for c in calls))
 
+    def test_issue_134_both_disabled_without_installed_files(self):
+        self.write(self.scripts / 'repair.tar.gz', 'fake')
+        self.write(self.user / 'recovery.json', 'preserve recovery')
+        for service in ('helper', 'control'):
+            (self.fs / f'{service}.disabled').touch()
+        helper = self.fs / 'Library/PrivilegedHelperTools/com.opensurge.helper'
+        helper.unlink()
+        payload = self.root / 'payload'
+        self.system.rename(payload)
+        calls = self.run_script('preinstall', expected=1)
+        self.assertIn(['repair-ui', 'preinstall', '1', 'disabled', 'helper'], calls)
+        self.assertFalse(any(c[0] == 'launchctl' and c[1] not in ('print', 'print-disabled') for c in calls))
+        self.run_script('services.sh', 'check', HOME=str(self.home))
+        self.assertIn('helper=disabled', self.output)
+        self.assertIn('control=disabled', self.output)
+        self.assertNotIn('files=present', self.output)
+
+        # Approve both in the Swift decision loop. The injected executor can
+        # only mutate the fixture. No installed repair script is available.
+        self.log.write_text('')
+        subprocess.run([REPO / 'tests/packaging/check-repair.sh', '--fixture', self.root],
+                       env=dict(self.env, HOME=str(self.home)), check=True, timeout=90)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([c for c in calls if c[1] not in ('print', 'print-disabled')], [
+            ['launchctl', 'enable', 'system/com.opensurge.helper'],
+            ['launchctl', 'enable', 'gui/501/com.opensurge.control']])
+        self.assertFalse(self.system.exists())
+        self.assertFalse(helper.exists())
+        self.run_script('preinstall')
+        payload.rename(self.system)
+        self.write(helper, 'fixture helper', executable=True)
+        self.run_script('postinstall')
+        self.assertIn('system/com.opensurge.helper ready', self.output)
+        self.assertIn('gui/501/com.opensurge.control ready', self.output)
+        self.assertEqual((self.user / 'recovery.json').read_text(), 'preserve recovery')
+        self.assertEqual((self.user / 'credentials').read_text(), 'fixture-only credentials')
+
+    def test_repair_override_requires_a_recognizable_answer_and_matching_job(self):
+        for options, expected in [
+            ({'FIXTURE_OVERRIDE_DENIED': 'helper'}, 'unknown'),
+            ({'FIXTURE_OVERRIDE_EMPTY': 'helper'}, 'unknown'),
+            ({'FIXTURE_OVERRIDE_VALUE': 'invalid'}, 'unknown'),
+            ({'FIXTURE_OVERRIDE_VALUE': 'true'}, 'disabled'),
+            ({'FIXTURE_OVERRIDE_VALUE': 'false'}, 'missing'),
+            ({'FIXTURE_OVERRIDE_DEFAULT': 'helper'}, 'missing'),
+            ({'FIXTURE_DISABLED': 'helper', 'FIXTURE_UNREADABLE': 'helper'}, 'unknown'),
+        ]:
+            with self.subTest(options=options):
+                self.run_script('services.sh', 'check', HOME=str(self.home), **options)
+                self.assertIn(f'helper={expected}', self.output)
+        (self.fs / 'helper').touch()
+        calls = self.run_script('services.sh', 'check', HOME=str(self.home),
+                                FIXTURE_DISABLED='helper', FIXTURE_CONFLICT='helper')
+        self.assertIn('helper=conflict', self.output)
+        self.assertTrue(all(c[1] in ('print', 'print-disabled') for c in calls if c[0] == 'launchctl'))
+
     def test_offline_window_detects_occupied_port_and_refuses_to_replace_owner(self):
         (self.fs / 'helper').touch()
         self.run_script('services.sh', 'check', HOME=str(self.home), FIXTURE_OCCUPIED='yes')

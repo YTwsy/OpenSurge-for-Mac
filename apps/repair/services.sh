@@ -12,11 +12,15 @@ AGENT="$HOME/Library/LaunchAgents/com.opensurge.control.plist"
 TARGET="gui/$UID/com.opensurge.control"
 
 probe() {
-  local target="$1" plist="$2" binary="$3" job pid last
-  if ! opensurge_check_enabled "$target"; then echo disabled; return; fi
+  local target="$1" plist="$2" binary="$3" job pid last override
+  if ! override="$(opensurge_override "$target")"; then echo unknown; return; fi
   if ! job="$(opensurge_read_job "$target")"; then echo unknown; return; fi
   if [[ -n "$job" ]]; then
     if ! opensurge_verify_job "$target" "$plist" "$binary" "$job"; then echo conflict; return; fi
+  fi
+  # A disabled label can still belong to a conflicting registered service.
+  if [[ "$override" == disabled ]]; then echo disabled; return; fi
+  if [[ -n "$job" ]]; then
     pid="$(opensurge_job_field pid <<<"$job")"
     last="$(awk '/^[[:space:]]*last exit code = [0-9]+$/ {print $NF; exit}' <<<"$job")"
     if [[ -n "$last" ]]; then echo "${target##*.}Exit=$last" >&3; fi
