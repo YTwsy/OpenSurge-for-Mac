@@ -12,6 +12,7 @@ opensurge_check_enabled() {
     $1 == label && $2 == "=>" && ($3 == "disabled" || $3 == "true") { found=1 }
     END { exit !found }
   ' <<<"$overrides"; then
+    REPAIR_STEP=disabled
     echo "OpenSurge: $target is disabled. Review System Settings > General > Login Items & Extensions > Allow in the Background or contact your administrator, then retry." >&2
     return 1
   fi
@@ -42,12 +43,15 @@ opensurge_verify_job() {
   local target="$1" plist="$2" binary="$3" job="$4"
   if [[ "$(opensurge_job_field path <<<"$job")" != "$plist" ||
         "$(opensurge_job_field program <<<"$job")" != "$binary" ]]; then
+    REPAIR_STEP=conflict
     echo "OpenSurge: $target registration conflict; cannot verify expected plist and program. Inspect launchctl print $target." >&2
     return 1
   fi
 }
 
 opensurge_preflight_job() {
+  REPAIR_JOB="${1##*.}"
+  REPAIR_STEP=preflight
   local target="$1" job
   opensurge_check_enabled "$target" || return 1
   job="$(opensurge_read_job "$target")" || return 1
@@ -57,6 +61,8 @@ opensurge_preflight_job() {
 }
 
 opensurge_wait_unregistered() {
+  REPAIR_STEP=bootout
+  REPAIR_JOB="${1##*.}"
   local target="$1" attempt job
   for attempt in {1..20}; do
     job="$(opensurge_read_job "$target")" || return 1
@@ -84,6 +90,7 @@ opensurge_listening() {
 }
 
 opensurge_wait_ready() {
+  REPAIR_STEP=readiness
   local target="$1" plist="$2" binary="$3" attempt job pid last_exit
   for attempt in {1..40}; do
     job="$(opensurge_read_job "$target")" || return 1
@@ -103,6 +110,8 @@ opensurge_wait_ready() {
 }
 
 opensurge_register_job() {
+  REPAIR_JOB="${1##*.}"
+  REPAIR_STEP=validation
   local target="$1" plist="$2" binary="$3" job attempt result
   if [[ ! -x "$binary" || ! -f "$binary" ]] ||
      ! /usr/bin/plutil -lint -s "$plist" ||
@@ -116,10 +125,19 @@ opensurge_register_job() {
   job="$(opensurge_read_job "$target")" || return 1
   if [[ -n "$job" ]]; then
     opensurge_verify_job "$target" "$plist" "$binary" "$job" || return 1
+    if [[ "${5:-}" == repair ]]; then
+      # Never unload a running service from the standalone repair window.
+      if [[ -z "$(opensurge_job_field pid <<<"$job")" ]]; then
+        /bin/launchctl kickstart "$target" || return 1
+      fi
+      opensurge_wait_ready "$@"
+      return
+    fi
     /bin/launchctl bootout "$target" || echo "OpenSurge: $target bootout returned $?; checking removal." >&2
     opensurge_wait_unregistered "$target" || return 1
   fi
 
+  REPAIR_STEP=bootstrap
   for attempt in 1 2 3; do
     echo "OpenSurge: $target bootstrap attempt $attempt/3."
     if /bin/launchctl bootstrap "${target%/*}" "$plist"; then

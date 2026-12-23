@@ -36,5 +36,11 @@ EXECUTABLE="$APP/Contents/MacOS/OpenSurgeDesktop"
 [[ -x "$EXECUTABLE" ]]
 [[ "$(/usr/bin/lipo -archs "$EXECUTABLE")" == "$ARCH" ]]
 [[ "$(xcrun vtool -show-build "$EXECUTABLE" | awk '/minos/ { print $2; exit }')" == 13.0 ]]
+if [[ "$VARIANT" == production ]]; then
+  repair="$APP/Contents/Helpers/OpenSurge Repair.app"
+  /usr/bin/codesign --verify --strict "$repair"
+  /usr/bin/lipo "$repair/Contents/MacOS/OpenSurgeRepair" -verify_arch "$ARCH"
+  [[ -s "$repair/Contents/Resources/services.sh" && -s "$repair/Contents/Resources/installer-services.sh" ]]
+fi
 /usr/bin/codesign --verify --strict "$APP"
 printf 'Verified %s %s (%s) for %s, macOS 13.0+\n' "$NAME" "$RELEASE_TAG" "$BUILD_NUMBER" "$ARCH"

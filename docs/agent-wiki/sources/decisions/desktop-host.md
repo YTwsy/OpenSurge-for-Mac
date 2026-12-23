@@ -4,8 +4,9 @@ This page owns native windows, authentication, observation, capabilities and ser
 
 OpenSurge v0.3 ships a Wails v3 host in `apps/desktop/`. Its Go module is
 independent of the root module so native UI dependencies do not enter backend CI.
-Production GUI targets and the PKG ship the Wails host. Swift sources
-remain for historical maintenance; their explicit build writes to `bin/legacy/`.
+Production GUI targets and the PKG ship the Wails host. The legacy Swift menu
+bar build writes to `bin/legacy/`. The small SwiftUI utility in `apps/repair/`
+runs independently of the host and both services for [installation repair](../distribution.md#安装诊断与修复).
 This does not establish PackageKit or macOS 13/Intel runtime acceptance.
 
 ## Ownership

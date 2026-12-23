@@ -11,6 +11,9 @@ source "$SCRIPT_DIR/installer-services.sh"
 CONSOLE_USER="$(stat -f '%Su' /dev/console)"
 [[ "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]] || { echo "OpenSurge upgrade requires a logged-in GUI user" >&2; exit 1; }
 
+source "$SCRIPT_DIR/repair-window.sh"
+trap 'opensurge_install_exit "$?" preinstall' EXIT
+REPAIR_STEP=account
 USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')"
 [[ "$USER_HOME" == /* && "$USER_HOME" != "/" && "$USER_HOME" != "/Users" && -d "$USER_HOME" ]] || {
   echo "OpenSurge: cannot resolve the console user's home directory." >&2
@@ -20,6 +23,7 @@ UID_VALUE="$(id -u "$CONSOLE_USER")"
 # The per-user recovery journal belongs to Control Service. It must survive
 # both an upgrade and a keep-data reinstall, including incomplete writes.
 id -Gn "$CONSOLE_USER" | tr ' ' '\n' | grep -qx admin || { echo "OpenSurge installation requires an administrator account" >&2; exit 1; }
+REPAIR_STEP=gateway
 CONFIG="$ROOT/config.yaml"
 UPGRADE=0
 if [[ -f "$CONFIG" ]]; then
@@ -40,6 +44,8 @@ opensurge_preflight_job system/com.opensurge.helper /Library/LaunchDaemons/com.o
 opensurge_preflight_job "gui/$UID_VALUE/com.opensurge.control" "$USER_HOME/Library/LaunchAgents/com.opensurge.control.plist" \
   "$USER_HOME/Library/Application Support/OpenSurge/bin/opensurge-control"
 
+REPAIR_JOB=none
+REPAIR_STEP=shutdown
 # Stop processes that can keep old executables open before Installer replaces
 # the payload. The menu bar must exit before the launchd service is booted out,
 # otherwise its unavailable-service recovery can bootstrap a replacement
@@ -54,6 +60,8 @@ if ! opensurge_stop_installed_gui_processes "$UID_VALUE" "$USER_HOME"; then
 fi
 
 opensurge_wait_unregistered "gui/$UID_VALUE/com.opensurge.control"
+REPAIR_JOB=none
+REPAIR_STEP=gateway
 if [[ "$UPGRADE" == 1 ]]; then
   "$RECOVERY_CLI" upgrade-stop --config "$CONFIG" || {
     result=$?
@@ -62,6 +70,7 @@ if [[ "$UPGRADE" == 1 ]]; then
   }
 fi
 
+REPAIR_STEP=shutdown
 if [[ -f "$ROOT/runtime/sleep-prevention-owned" ]]; then
   /usr/bin/pmset -a disablesleep 0
   rm -f "$ROOT/runtime/sleep-prevention-owned"

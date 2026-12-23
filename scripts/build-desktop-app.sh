@@ -67,6 +67,10 @@ for icon_spec in \
     "$ROOT/apps/desktop/Resources/OpenSurgeAppIcon.png" --out "$ICONSET/${icon_spec#*:}" >/dev/null
 done
 /usr/bin/iconutil -c icns "$ICONSET" -o "$BUNDLE/Contents/Resources/OpenSurgeAppIcon.icns"
+if [[ "$VARIANT" == production ]]; then
+  OPENSURGE_VERSION="$VERSION" OPENSURGE_RELEASE_TAG="$RELEASE_TAG" \
+    "$ROOT/scripts/build-installation-repair.sh" "$BUNDLE/Contents/Helpers/OpenSurge Repair.app" "$ARCH" "$BUNDLE/Contents/Resources/OpenSurgeAppIcon.icns"
+fi
 /usr/bin/codesign --force --sign - --timestamp=none "$BUNDLE"
 "$ROOT/scripts/verify-desktop-app.sh" "$BUNDLE" "$ARCH" "$VARIANT" "$VERSION" "$BUILD_NUMBER" "$RELEASE_TAG"
 # Rebuild from a clean bundle so an old Swift executable cannot enter the PKG.

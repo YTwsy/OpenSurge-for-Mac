@@ -79,9 +79,10 @@ class InstallerScripts(unittest.TestCase):
                      'opensurge-install-config'):
             self.write(self.bin / name, f'#!{sys.executable}\n' + SHIM, executable=True)
         launchd = pathlib.Path(__file__).with_name('fixture-launchd.sh').read_text()
-        for name in ('launchctl', 'lsof', 'sleep'):
+        for name in ('launchctl', 'lsof', 'sleep', 'nc'):
             self.write(self.bin / name, launchd, executable=True)
-        for source in [*(REPO / 'packaging/pkg-scripts').iterdir(), REPO / 'scripts/uninstall-gui.sh']:
+        for source in [*(REPO / 'packaging/pkg-scripts').iterdir(), REPO / 'scripts/uninstall-gui.sh',
+                       REPO / 'apps/repair/services.sh', REPO / 'scripts/repair-helper.sh']:
             text = source.read_text()
             # Relocate only literal absolute install paths, never $USER_HOME paths.
             for prefix in ('/Library/', '/Applications/', '/var/run/'):
@@ -90,6 +91,11 @@ class InstallerScripts(unittest.TestCase):
             for command in ('/bin/launchctl', '/usr/sbin/lsof', '/bin/ps', '/bin/kill', '/usr/bin/pgrep',
                             '/usr/bin/pmset', '/usr/sbin/pkgutil'):
                 text = text.replace(command, str(self.bin / pathlib.Path(command).name))
+            if source.name in ('services.sh', 'repair-helper.sh'):
+                text = text.replace('export PATH=/usr/bin:/bin:/usr/sbin:/sbin', '')
+                text = text.replace('/usr/bin/nc', str(self.bin / 'nc')).replace('gui/$UID/', 'gui/501/')
+                text = text.replace('BIN=/Library/', f'BIN={self.fs}/Library/')
+                text = text.replace('PLIST=/Library/', f'PLIST={self.fs}/Library/')
             self.write(self.scripts / source.name, text, executable=True)
         shutil.copy2(self.bin / 'omg-recovery', self.scripts / 'omg-recovery')
         for directory in ('Library/LaunchDaemons', 'Library/PrivilegedHelperTools',
@@ -303,6 +309,74 @@ class InstallerScripts(unittest.TestCase):
         for path in (helper, control):
             self.assertEqual(plistlib.loads(path.read_bytes())['Label'], path.stem)
             self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_failure_handoff_keeps_original_code_and_identifies_service(self):
+        self.write(self.scripts / 'repair.tar.gz', 'fake')
+        calls = self.run_script('postinstall', expected=5, FIXTURE_FAIL='helper')
+        self.assertIn(['repair-ui', 'postinstall', '5', 'bootstrap', 'helper'], calls)
+        self.assertIn('could not open Installation Repair', self.output)
+        self.assertTrue((self.home / 'Library/LaunchAgents/com.opensurge.control.plist').exists())
+        self.log.write_text('')
+        calls = self.run_script('preinstall', expected=1, FIXTURE_DISABLED='control')
+        self.assertIn(['repair-ui', 'preinstall', '1', 'disabled', 'control'], calls)
+        self.log.write_text('')
+        calls = self.run_script('postinstall')
+        self.assertFalse(any(c[0] == 'repair-ui' for c in calls))
+
+    def test_offline_window_detects_occupied_port_and_refuses_to_replace_owner(self):
+        (self.fs / 'helper').touch()
+        self.run_script('services.sh', 'check', HOME=str(self.home), FIXTURE_OCCUPIED='yes')
+        self.assertIn('control=occupied', self.output)
+        self.assertIn('helper=ready', self.output)
+        calls = self.run_script('services.sh', 'control', expected=1, HOME=str(self.home), FIXTURE_OCCUPIED='yes')
+        self.assertTrue(all(c[1] in ('print', 'print-disabled') for c in calls if c[0] == 'launchctl'))
+
+    def test_user_repair_restores_missing_agent_without_touching_gateway(self):
+        calls = self.run_script('services.sh', 'control', HOME=str(self.home))
+        agent = self.home / 'Library/LaunchAgents/com.opensurge.control.plist'
+        self.assertIn(['launchctl', 'bootstrap', 'gui/501', str(agent)], calls)
+        self.assertEqual(plistlib.loads(agent.read_bytes())['ProgramArguments'][0], str(self.user / 'bin/opensurge-control'))
+        self.assertEqual((self.user / 'credentials').read_text(), 'fixture-only credentials')
+        self.assertFalse(any(c[0] in ('omg', 'omg-recovery', 'pmset', 'kill') for c in calls))
+        self.assertFalse(any(c[:2] == ['launchctl', 'bootout'] for c in calls))
+
+    def test_user_repair_kickstarts_only_a_stopped_registered_service(self):
+        (self.fs / 'control').touch()
+        calls = self.run_script('services.sh', 'control', HOME=str(self.home), FIXTURE_CRASH='control')
+        self.assertIn(['launchctl', 'kickstart', 'gui/501/com.opensurge.control'], calls)
+        self.assertFalse(any(c[:2] in (['launchctl', 'bootout'], ['launchctl', 'bootstrap']) for c in calls))
+
+    def helper_fixture(self):
+        # Run only the relocated copy with an emulated privilege check. Keep
+        # owner/mode validation, launchctl shims and the real script's logic.
+        script = (self.scripts / 'repair-helper.sh').read_text()
+        script = script.replace('"$EUID" == 0', '1 == 1')
+        self.write(self.scripts / 'authorized-fixture', script, executable=True)
+        shutil.copy2(self.scripts / 'installer-services.sh', self.system / 'share/installer-services.sh')
+
+    def test_authorized_helper_repair_restores_only_helper(self):
+        self.helper_fixture()
+        calls = self.run_script('authorized-fixture')
+        self.assertIn(['launchctl', 'bootstrap', 'system', str(self.fs / 'Library/LaunchDaemons/com.opensurge.helper.plist')], calls)
+        self.assertEqual((self.system / 'config.yaml').read_text(), 'fixture: existing\n')
+        self.assertEqual((self.user / 'bin/opensurge-control').read_text(), 'old control')
+        self.log.write_text('')
+        calls = self.run_script('authorized-fixture')
+        self.assertFalse(any(c[0] in ('kill', 'pmset', 'omg', 'omg-recovery') for c in calls))
+        self.assertTrue(all(c[1] in ('print', 'print-disabled') for c in calls if c[0] == 'launchctl'))
+
+    def test_authorized_repair_refuses_disabled_or_writable_components(self):
+        self.helper_fixture()
+        calls = self.run_script('authorized-fixture', expected=1, FIXTURE_DISABLED='helper')
+        self.assertFalse(any(c[0] == 'install' or c[:2] == ['launchctl', 'enable'] for c in calls))
+        self.log.write_text('')
+        (self.system / 'share/installer-services.sh').chmod(0o777)
+        calls = self.run_script('authorized-fixture', expected=1)
+        self.assertFalse(any(c[0] in ('launchctl', 'install') for c in calls))
+
+    def test_repair_helper_rejects_unprivileged_execution(self):
+        calls = self.run_script('repair-helper.sh', expected=1)
+        self.assertEqual(calls, [])
 
     def test_postinstall_preserves_data_and_installs_exact_user_agent(self):
         self.run_script('postinstall')

@@ -66,7 +66,14 @@ mkdir -p "$payload"
   exit 1
 }
 
+[[ -s "$scripts/repair-window.sh" && -s "$scripts/repair.tar.gz" &&
+   -x "$payload/Library/Application Support/OpenSurge/share/repair-helper.sh" ]]
+cmp "$scripts/installer-services.sh" "$payload/Library/Application Support/OpenSurge/share/installer-services.sh"
+mkdir "$work_dir/repair"
+tar -xzf "$scripts/repair.tar.gz" -C "$work_dir/repair"
+diff -qr "$work_dir/repair/OpenSurge Repair.app" "$payload/Applications/OpenSurge.app/Contents/Helpers/OpenSurge Repair.app"
 executables=(
+  "$work_dir/repair/OpenSurge Repair.app/Contents/MacOS/OpenSurgeRepair"
   "$scripts/omg-recovery"
   "$payload/Applications/OpenSurge.app/Contents/MacOS/OpenSurgeDesktop"
   "$payload/Library/Application Support/OpenSurge/bin/omg"

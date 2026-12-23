@@ -62,6 +62,29 @@ Archiving copies the original records to
 `~/Library/Application Support/OpenSurge/recovery-archive-*` and ends the
 workflow without changing settings or verifying client connectivity.
 
+### Installation Repair
+
+Starting with v0.3.5, the installer tries to open a repair window in the current
+desktop session if an installation script fails. You can also choose **OpenSurge →
+Installation Repair…** in the installed app, even when its main window is offline.
+
+- The tool tries to restore the user service automatically when the system service
+  is ready and the local port is free.
+- If the system service needs repair, choose **Authorize Repair…** and confirm in
+  macOS. You can cancel and retry later.
+- For disabled background items, select **Open Settings**. Review the OpenSurge
+  items in Login Items & Extensions and allow them if desired, then check again.
+  Contact your administrator on a managed Mac.
+- If port 61767 is busy, quit the other app using it and check again. If you
+  cannot identify that app, ask for help before closing anything.
+- Select **Copy Report** to paste diagnostics into a GitHub issue, or use the
+  adjacent save button. Reports contain versions, service states and exit codes.
+  No configuration, network addresses or credentials are included. Nothing is uploaded.
+
+After an installer failure, rerun the original package to complete installation
+even if the services recover. If the repair window does not appear and your
+installed version has no repair menu, use the installer log below.
+
 ### Check the installer log
 
 Open Installer's log from the Window menu and search for `OpenSurge`,

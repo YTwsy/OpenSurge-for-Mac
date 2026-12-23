@@ -91,6 +91,8 @@ install -m 0755 "$ROOT/bin/opensurge-helper" "$PAYLOAD/Library/PrivilegedHelperT
 install -m 0644 "$CONFIG" "$APP_ROOT/share/config.yaml"
 install -m 0644 "$ROOT/packaging/launchd/com.opensurge.control.plist" "$APP_ROOT/share/com.opensurge.control.plist"
 install -m 0644 "$ROOT/packaging/launchd/com.opensurge.helper.plist" "$APP_ROOT/share/com.opensurge.helper.plist"
+install -m 0755 "$ROOT/scripts/repair-helper.sh" "$APP_ROOT/share/repair-helper.sh"
+install -m 0644 "$ROOT/packaging/pkg-scripts/installer-services.sh" "$APP_ROOT/share/installer-services.sh"
 install -m 0755 "$ROOT/scripts/uninstall-gui.sh" "$APP_ROOT/share/uninstall-gui.sh"
 install -m 0644 "$ROOT/LICENSE" "$LICENSE_ROOT/GPL-3.0.txt"
 install -m 0644 "$ROOT/third_party/licenses/dnsmasq-COPYING" "$LICENSE_ROOT/GPL-2.0.txt"
@@ -124,6 +126,9 @@ if [[ -n "${OPENSURGE_CODESIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$OPENSURGE_CODESIGN_IDENTITY" "$PKG_SCRIPTS/omg-recovery" "$APP_ROOT/bin/omg" "$APP_ROOT/bin/opensurge-install-config" "$APP_ROOT/bin/opensurge-network" "$APP_ROOT/share/opensurge-control"
   codesign --force --deep --options runtime --timestamp --sign "$OPENSURGE_CODESIGN_IDENTITY" "$PAYLOAD/Applications/OpenSurge.app"
 fi
+
+# Also carry the signed repair window before the payload is available.
+tar -czf "$PKG_SCRIPTS/repair.tar.gz" -C "$PAYLOAD/Applications/OpenSurge.app/Contents/Helpers" "OpenSurge Repair.app"
 
 PKG_ARGS=(
   --root "$PAYLOAD"

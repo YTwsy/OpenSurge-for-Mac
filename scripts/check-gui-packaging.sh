@@ -17,7 +17,8 @@ WEB_INDEX="$ROOT/web/index.html"
 WEB_SHELL="$ROOT/web/src/components/AppShell.tsx"
 UNINSTALLER="$ROOT/scripts/uninstall-gui.sh"
 
-for script in "$PREINSTALL" "$POSTINSTALL" "$INSTALLED_PROCESSES" "$ROOT/packaging/pkg-scripts/installer-services.sh" "$ROOT/scripts/uninstall-gui.sh" \
+for script in "$ROOT/packaging/pkg-scripts/repair-window.sh" "$ROOT/scripts/build-installation-repair.sh" \
+  "$ROOT/apps/repair/services.sh" "$ROOT/scripts/repair-helper.sh" "$PREINSTALL" "$POSTINSTALL" "$INSTALLED_PROCESSES" "$ROOT/packaging/pkg-scripts/installer-services.sh" "$ROOT/scripts/uninstall-gui.sh" \
   "$ROOT/scripts/build-gui-installer.sh" "$ROOT/scripts/build-desktop-app.sh" "$ROOT/scripts/verify-desktop-app.sh" "$RELEASE_DEPS" "$MIHOMO_BUILD" "$RELEASE_VERIFY"; do
   /bin/bash -n "$script"
 done
@@ -374,6 +375,7 @@ grep -Fq 'verify-unsigned-gui-installer.sh' "$RELEASE_WORKFLOW" || {
   exit 1
 }
 
+"$ROOT/tests/packaging/check-repair.sh"
 python3 "$ROOT/tests/packaging/test_installer.py"
 python3 "$ROOT/tests/packaging/test_mihomo_cache.py"
 echo "GUI packaging checks passed"
