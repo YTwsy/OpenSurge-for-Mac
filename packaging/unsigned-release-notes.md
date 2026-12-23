@@ -1,10 +1,22 @@
-[简体中文](#v035-主要变化相对-v034) · [English](#english)
+[简体中文](#v035-rc2-安装诊断与修复) · [English](#english)
 
 > **v0.3 series codename · Verdilion**
 
-### v0.3.5 主要变化（相对 v0.3.4）
+### v0.3.5-rc.2 安装诊断与修复
 
-本次修复针对异常退出、恢复中断和保留数据卸载后无法重装的问题。感谢 @tourusa 在 [#122][i122] 和 [#134][i134] 中提供的反馈。
+这是预发布版本。针对 [#134][i134] 中反馈的后台服务注册失败（`Bootstrap failed: 5`），RC.2 增加了自动重试和独立修复窗口。已安装 RC.1 的用户请手动下载对应的安装包，无需先卸载或删除配置。
+
+- **自动修复。** 安装器会等待旧服务退出，对错误 5 最多尝试注册三次，并检查两个服务是否就绪。系统服务正常、端口可用时，修复工具会尝试恢复用户服务。
+- **需要授权时给出指引。** 安装脚本失败时，安装器会尝试打开修复窗口。也可在新版 App 的 **OpenSurge → 安装诊断与修复…** 中打开。系统服务需要修复时，选择**授权修复…**。若后台活动已禁用，选择**打开系统设置**，检查相应开关后重新检测。
+- **一键反馈。** 若仍未恢复，选择**复制诊断报告**，即可将版本、服务状态和错误码粘贴到 GitHub 问题中。报告不含配置、网络地址或凭据，不会自动上传。
+
+如果 macOS 安装器已显示失败，请在修复后重新运行原安装包，完成安装。
+
+[查看 RC.1 到 RC.2 的变更][rcchanges]
+
+### 延续 RC.1 的 DHCP 恢复改进
+
+感谢在 [#122][i122] 和 [#134][i134] 中提供的反馈。
 
 - **未完成 DHCP 恢复也可以升级。** 安装器会检查旧网关，保留恢复记录和离线恢复卡。保留数据卸载后，可直接运行新版安装包，旧版命令行工具缺失也能检查并清理运行状态。
 - **重复停止不会重置恢复进度。** 新版启动时，若确认旧网关已停止且运行记录已清理，会从等待恢复路由器 DHCP 的步骤继续。
@@ -14,7 +26,7 @@
 
 如果 OpenSurge 仍在提供 DHCP，请先安排好其他设备的网络接入，再到「网络设置」停止网关。若无法安全确认运行状态或清理失败，安装会暂停。请保留配置和恢复资料，查看安装日志中的 OpenSurge 错误。安装成功后网关保持停止，按需继续恢复。
 
-[完整变更 v0.3.4...v0.3.5][changes]
+[完整变更 v0.3.4...v0.3.5-rc.2][changes]
 
 ### 下载安装包
 
@@ -64,9 +76,21 @@ OpenSurge for Mac 自有代码采用 `GPL-3.0-only`。安装后可在 `/Library/
 
 ## English
 
-### v0.3.5 highlights since v0.3.4
+### v0.3.5-rc.2 Installation Repair
 
-This patch improves upgrades and reinstalls after interrupted recovery. Thanks to @tourusa for reporting [#122][i122] and [#134][i134].
+This prerelease adds automatic retries and a standalone repair window for background service registration failures (`Bootstrap failed: 5`) reported in [#134][i134]. If you use RC.1, download the new package manually. You can keep your existing installation and configuration.
+
+- **Automatic recovery.** The installer waits for previous services to exit, makes up to three registration attempts on error 5 and checks both services. The repair tool tries to restore the user service when the system service is ready and the port is free.
+- **Guided authorization.** If an installation script fails, the installer tries to open the repair window. You can also choose **OpenSurge → Installation Repair…** in the updated app. Choose **Authorize Repair…** to repair the system service. If background activity is disabled, choose **Open Settings**, review the relevant switches and check again.
+- **One-click diagnostics.** Choose **Copy Report** to share versions, service states and exit codes in a GitHub issue. Reports exclude configuration, network addresses and credentials. Nothing is uploaded automatically.
+
+If macOS Installer reported a failure, rerun the original package after repair to complete installation.
+
+[Changes from RC.1 to RC.2][rcchanges]
+
+### DHCP recovery improvements carried over from RC.1
+
+Thanks for the reports in [#122][i122] and [#134][i134].
 
 - **Upgrade with DHCP recovery still pending.** The installer checks the old gateway and preserves recovery data and the offline card. Reinstalling after removing the app while keeping data works even when the old CLI is missing.
 - **Repeated stops preserve recovery progress.** If the new service confirms that a previous takeover stopped and its runtime was cleared, recovery resumes at the router DHCP step.
@@ -76,7 +100,7 @@ This patch improves upgrades and reinstalls after interrupted recovery. Thanks t
 
 If OpenSurge still serves DHCP, arrange connectivity for other devices before stopping the gateway in Network Settings. Installation pauses if the runtime cannot be safely identified or cleanup fails. Keep your configuration and recovery records, and check the installation log for OpenSurge errors. The gateway stays stopped after installation.
 
-[Full changes from v0.3.4 to v0.3.5][changes]
+[Full changes from v0.3.4 to v0.3.5-rc.2][changes]
 
 ### Download the installer
 
@@ -124,6 +148,7 @@ OpenSurge for Mac’s own code is licensed under `GPL-3.0-only`. After installat
 
 [mhsource]: https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
 [dnsmasq]: https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.gz
-[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.4...v0.3.5
+[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.4...v0.3.5-rc.2
+[rcchanges]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.5-rc.1...v0.3.5-rc.2
 [i122]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/122
 [i134]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/134
