@@ -60,7 +60,8 @@ grep -Fq "CFBundleShortVersionString=\"$EXPECTED_VERSION\"" "$package_info" || {
 
 mkdir -p "$payload"
 (cd "$payload" && gzip -dc "$expanded/Payload" | cpio -idm --quiet)
-[[ -d "$scripts" ]] || {
+[[ -x "$scripts/preinstall" && -x "$scripts/postinstall" &&
+   -s "$scripts/installed-processes.sh" && -s "$scripts/installer-services.sh" ]] || {
   echo "installer package scripts are missing" >&2
   exit 1
 }

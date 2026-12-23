@@ -62,9 +62,17 @@ Archiving copies the original records to
 `~/Library/Application Support/OpenSurge/recovery-archive-*` and ends the
 workflow without changing settings or verifying client connectivity.
 
-If installation fails, open Installer's log from the Window menu and search
-for `OpenSurge`, `upgrade-check` and `upgrade-stop`. Redact usernames, network
-addresses and credentials before sharing. Keep the runtime records and card.
+### Check the installer log
+
+Open Installer's log from the Window menu and search for `OpenSurge`,
+`upgrade-check` and `upgrade-stop`. Keep any error lines and exit codes for
+`com.opensurge.helper` (system service) or `com.opensurge.control` (user service).
+If the log says `is disabled`, review background activity in **System Settings →
+General → Login Items & Extensions** or contact your administrator on a managed Mac.
+The installer leaves this setting unchanged.
+
+Redact usernames, network addresses and credentials before sharing. Keep the
+runtime records and recovery card.
 
 ## Manage from another LAN device
 

@@ -17,8 +17,10 @@ WEB_INDEX="$ROOT/web/index.html"
 WEB_SHELL="$ROOT/web/src/components/AppShell.tsx"
 UNINSTALLER="$ROOT/scripts/uninstall-gui.sh"
 
-bash -n "$PREINSTALL" "$POSTINSTALL" "$INSTALLED_PROCESSES" "$ROOT/scripts/uninstall-gui.sh" \
-  "$ROOT/scripts/build-gui-installer.sh" "$ROOT/scripts/build-desktop-app.sh" "$ROOT/scripts/verify-desktop-app.sh" "$RELEASE_DEPS" "$MIHOMO_BUILD" "$RELEASE_VERIFY"
+for script in "$PREINSTALL" "$POSTINSTALL" "$INSTALLED_PROCESSES" "$ROOT/packaging/pkg-scripts/installer-services.sh" "$ROOT/scripts/uninstall-gui.sh" \
+  "$ROOT/scripts/build-gui-installer.sh" "$ROOT/scripts/build-desktop-app.sh" "$ROOT/scripts/verify-desktop-app.sh" "$RELEASE_DEPS" "$MIHOMO_BUILD" "$RELEASE_VERIFY"; do
+  /bin/bash -n "$script"
+done
 [[ -x "$PREINSTALL" ]] || { echo "preinstall must be executable" >&2; exit 1; }
 [[ -x "$RELEASE_DEPS" && -x "$MIHOMO_BUILD" && -x "$RELEASE_VERIFY" ]] || {
   echo "release preparation, patched mihomo build, and verification scripts must be executable" >&2

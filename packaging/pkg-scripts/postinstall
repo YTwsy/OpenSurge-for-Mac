@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=packaging/pkg-scripts/installer-services.sh
+source "$SCRIPT_DIR/installer-services.sh"
 ROOT="/Library/Application Support/OpenSurge"
 GROUP="admin"
 CONSOLE_USER="$(stat -f '%Su' /dev/console)"
@@ -22,11 +25,15 @@ chmod 0640 "$ROOT/config.yaml"
 chmod 0640 "$ROOT/share/config.yaml"
 install -o root -g wheel -m 0644 "$ROOT/share/com.opensurge.helper.plist" /Library/LaunchDaemons/com.opensurge.helper.plist
 
-launchctl bootout system/com.opensurge.helper 2>/dev/null || true
-launchctl bootstrap system /Library/LaunchDaemons/com.opensurge.helper.plist
+opensurge_register_job system/com.opensurge.helper /Library/LaunchDaemons/com.opensurge.helper.plist \
+  /Library/PrivilegedHelperTools/com.opensurge.helper /Library/Logs/OpenSurge/helper-error.log
 
 UID_VALUE="$(id -u "$CONSOLE_USER")"
-USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')"
+USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')"
+[[ "$USER_HOME" == /* && "$USER_HOME" != "/" && "$USER_HOME" != "/Users" && -d "$USER_HOME" ]] || {
+  echo "OpenSurge: cannot resolve the console user's home directory." >&2
+  exit 1
+}
 USER_ROOT="$USER_HOME/Library/Application Support/OpenSurge"
 AGENT="$USER_HOME/Library/LaunchAgents/com.opensurge.control.plist"
 install -d -o "$CONSOLE_USER" -g staff -m 0700 "$USER_ROOT" "$USER_ROOT/bin" "$USER_ROOT/logs" "$USER_HOME/Library/LaunchAgents"
@@ -36,8 +43,8 @@ install -o "$CONSOLE_USER" -g staff -m 0644 "$ROOT/share/com.opensurge.control.p
 /usr/libexec/PlistBuddy -c "Set :ProgramArguments:2 $ROOT/config.yaml" "$AGENT"
 /usr/libexec/PlistBuddy -c "Set :StandardOutPath $USER_ROOT/logs/control.log" "$AGENT"
 /usr/libexec/PlistBuddy -c "Set :StandardErrorPath $USER_ROOT/logs/control-error.log" "$AGENT"
-launchctl bootout "gui/$UID_VALUE/com.opensurge.control" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_VALUE" "$AGENT"
+opensurge_register_job "gui/$UID_VALUE/com.opensurge.control" "$AGENT" \
+  "$USER_ROOT/bin/opensurge-control" "$USER_ROOT/logs/control-error.log"
 
 # OpenSurge.app replaces the legacy product-facing bundle name. Remove the old
 # bundle only after the new payload has been installed so upgrades cannot leave

@@ -45,6 +45,21 @@ applied config、mihomo/dnsmasq、runtime 与 broker 位于 root-owned 的 `/Lib
 
 postinstall 只在首次安装 seed managed 配置，不携带工作区 profile/device-policy 路径；安装版随后按设备策略契约初始化自己的空策略文件。升级保留 config、来源、凭据、设备策略和 runtime；落盘后移除旧 `/Applications/OpenSurge Menu Bar.app`。
 
+### 后台服务注册
+
+安装前后共用 `packaging/pkg-scripts/installer-services.sh`。在停止旧服务前，分别检查
+`system/com.opensurge.helper` 和控制台用户的 `gui/<uid>/com.opensurge.control`。
+明确禁用或同名任务的 plist、程序路径不符时停止，保留用户和管理策略。查询禁用列表失败时
+记录警告，继续核实目标服务。只有查询明确返回服务不存在时，才按未注册处理。
+bootout 后每 250 ms 检查一次，最多 20 次，超时拒绝继续。
+
+postinstall 以安装包模板重新安装 plist，校验格式、标签、程序路径和可执行文件。
+bootstrap 失败时复查禁用状态和并发注册。只有退出码 5 且服务仍未注册时才间隔 1 秒、
+2 秒再试，最多三次。无论是否并发注册，都要核对任务身份和对应 PID 的监听端点。
+每个服务最多检查 40 次，间隔 0.5 秒。Helper 使用 `/var/run/opensurge/helper.sock`，
+Control Service 使用 `127.0.0.1:61767`。这能确认进程已打开目标端点，不能证明网关或代理可用。
+失败日志标明服务、阶段和可用的退出码，禁止输出完整 launchd 环境或自动启用被禁用的任务。
+
 ## 卸载与登录项
 
 卸载脚本安装在固定系统目录，必须 root-owned 且父目录不可由普通用户写入。它只在网关明确 stopped 后删除，不替用户停止网关；recovery 或宿主原有 forwarding 不单独阻断卸载。保留数据与彻底删除是两个固定范围，详情由原生确认展示，脚本成功后等待调用宿主自行退出。

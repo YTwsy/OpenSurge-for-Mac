@@ -46,8 +46,14 @@
 原文件保存在 `~/Library/Application Support/OpenSurge/recovery-archive-*` 目录中。
 归档不会设置自动 DHCP，也不会验证其他设备的连接。
 
-如安装仍失败，请在安装器的「窗口」菜单打开安装日志，查找 `OpenSurge`、`upgrade-check` 和
-`upgrade-stop`，反馈前遮盖用户名、网络地址和凭据。请勿直接删除运行记录或恢复卡。
+### 安装失败时查看日志
+
+在安装器的「窗口」菜单打开安装日志，查找 `OpenSurge`、`upgrade-check` 和 `upgrade-stop`。
+如果出现 `com.opensurge.helper`（系统服务）或 `com.opensurge.control`（用户服务），
+请保留对应的错误行和退出码。若明确提示 `is disabled`，请到**系统设置 → 通用 → 登录项与扩展**
+检查是否允许相关项目在后台运行。由组织管理的 Mac 请联系管理员。安装器不会自动更改此设置。
+
+反馈前遮盖用户名、网络地址和凭据。请勿直接删除运行记录或恢复卡。
 
 ## 从局域网设备管理
 

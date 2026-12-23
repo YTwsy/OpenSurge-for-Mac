@@ -6,10 +6,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RECOVERY_CLI="$SCRIPT_DIR/omg-recovery"
 # shellcheck source=packaging/pkg-scripts/installed-processes.sh
 source "$SCRIPT_DIR/installed-processes.sh"
+# shellcheck source=packaging/pkg-scripts/installer-services.sh
+source "$SCRIPT_DIR/installer-services.sh"
 CONSOLE_USER="$(stat -f '%Su' /dev/console)"
 [[ "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]] || { echo "OpenSurge upgrade requires a logged-in GUI user" >&2; exit 1; }
 
-USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')"
+USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')"
+[[ "$USER_HOME" == /* && "$USER_HOME" != "/" && "$USER_HOME" != "/Users" && -d "$USER_HOME" ]] || {
+  echo "OpenSurge: cannot resolve the console user's home directory." >&2
+  exit 1
+}
 UID_VALUE="$(id -u "$CONSOLE_USER")"
 # The per-user recovery journal belongs to Control Service. It must survive
 # both an upgrade and a keep-data reinstall, including incomplete writes.
@@ -28,6 +34,12 @@ elif [[ -e "$CONFIG" || -L "$CONFIG" || -e "$ROOT/runtime/state.json" || -e "$RO
   exit 2
 fi
 
+# Check both jobs before interrupting an existing installation.
+opensurge_preflight_job system/com.opensurge.helper /Library/LaunchDaemons/com.opensurge.helper.plist \
+  /Library/PrivilegedHelperTools/com.opensurge.helper
+opensurge_preflight_job "gui/$UID_VALUE/com.opensurge.control" "$USER_HOME/Library/LaunchAgents/com.opensurge.control.plist" \
+  "$USER_HOME/Library/Application Support/OpenSurge/bin/opensurge-control"
+
 # Stop processes that can keep old executables open before Installer replaces
 # the payload. The menu bar must exit before the launchd service is booted out,
 # otherwise its unavailable-service recovery can bootstrap a replacement
@@ -41,6 +53,7 @@ if ! opensurge_stop_installed_gui_processes "$UID_VALUE" "$USER_HOME"; then
   exit 3
 fi
 
+opensurge_wait_unregistered "gui/$UID_VALUE/com.opensurge.control"
 if [[ "$UPGRADE" == 1 ]]; then
   "$RECOVERY_CLI" upgrade-stop --config "$CONFIG" || {
     result=$?
@@ -53,5 +66,6 @@ if [[ -f "$ROOT/runtime/sleep-prevention-owned" ]]; then
   /usr/bin/pmset -a disablesleep 0
   rm -f "$ROOT/runtime/sleep-prevention-owned"
 fi
-launchctl bootout system/com.opensurge.helper 2>/dev/null || true
+/bin/launchctl bootout system/com.opensurge.helper 2>/dev/null || true
+opensurge_wait_unregistered system/com.opensurge.helper
 exit 0

@@ -28,7 +28,7 @@ elif name == 'dscl':
     print('NFSHomeDirectory: ' + os.environ['FIXTURE_HOME'])
 elif name == 'pgrep':
     sys.exit(1)
-elif name in ('ps', 'launchctl', 'chown', 'pmset', 'pkgutil'):
+elif name in ('ps', 'chown', 'pmset', 'pkgutil'):
     pass
 elif name == 'kill':
     raise SystemExit('unexpected process signal in filesystem fixture')
@@ -60,30 +60,34 @@ class InstallerScripts(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name).resolve()
         self.fs = self.root / 'fs'
-        self.home = self.fs / 'Users/tester'
+        self.home = self.fs / 'Users/Test User'
         self.system = self.fs / 'Library/Application Support/OpenSurge'
         self.user = self.home / 'Library/Application Support/OpenSurge'
         self.scripts = self.root / 'scripts'
         self.bin = self.root / 'commands'
         self.log = self.root / 'commands.jsonl'
-        self.env = dict(os.environ, PATH=f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin',
+        self.env = dict(os.environ, FIXTURE_FS=str(self.fs),
+                        PATH=f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin',
                         FIXTURE_LOG=str(self.log), FIXTURE_HOME=str(self.home))
         # Do not inherit shell-startup hooks from the caller.
         self.env.pop('BASH_ENV', None)
         self.env.pop('ENV', None)
         self.scripts.mkdir()
         self.bin.mkdir()
-        for name in ('id', 'stat', 'dscl', 'pgrep', 'ps', 'launchctl', 'chown',
+        for name in ('id', 'stat', 'dscl', 'pgrep', 'ps', 'chown',
                      'pmset', 'pkgutil', 'kill', 'install', 'omg', 'omg-recovery',
                      'opensurge-install-config'):
             self.write(self.bin / name, f'#!{sys.executable}\n' + SHIM, executable=True)
+        launchd = pathlib.Path(__file__).with_name('fixture-launchd.sh').read_text()
+        for name in ('launchctl', 'lsof', 'sleep'):
+            self.write(self.bin / name, launchd, executable=True)
         for source in [*(REPO / 'packaging/pkg-scripts').iterdir(), REPO / 'scripts/uninstall-gui.sh']:
             text = source.read_text()
             # Relocate only literal absolute install paths, never $USER_HOME paths.
             for prefix in ('/Library/', '/Applications/', '/var/run/'):
                 for boundary in ('"', ' '):
                     text = text.replace(boundary + prefix, boundary + str(self.fs) + prefix)
-            for command in ('/bin/launchctl', '/bin/ps', '/bin/kill', '/usr/bin/pgrep',
+            for command in ('/bin/launchctl', '/usr/sbin/lsof', '/bin/ps', '/bin/kill', '/usr/bin/pgrep',
                             '/usr/bin/pmset', '/usr/sbin/pkgutil'):
                 text = text.replace(command, str(self.bin / pathlib.Path(command).name))
             self.write(self.scripts / source.name, text, executable=True)
@@ -99,9 +103,11 @@ class InstallerScripts(unittest.TestCase):
             shutil.copy2(self.bin / name, self.system / 'bin' / name)
         for name in ('com.opensurge.control.plist', 'com.opensurge.helper.plist'):
             shutil.copy2(REPO / 'packaging/launchd' / name, self.system / 'share' / name)
+        helper = self.system / 'share/com.opensurge.helper.plist'
+        self.write(helper, helper.read_text().replace('/Library/', f'{self.fs}/Library/'))
         self.write(self.system / 'share/config.yaml', 'fixture: example\n')
         self.write(self.system / 'share/opensurge-control', 'fixture control', executable=True)
-        self.write(self.fs / 'Library/PrivilegedHelperTools/com.opensurge.helper', 'fixture helper')
+        self.write(self.fs / 'Library/PrivilegedHelperTools/com.opensurge.helper', 'fixture helper', executable=True)
         self.write(self.system / 'config.yaml', 'fixture: existing\n')
         self.write(self.system / 'data/policies.json', 'existing policies')
         self.write(self.system / 'runtime/history', 'existing history')
@@ -123,6 +129,8 @@ class InstallerScripts(unittest.TestCase):
         result = subprocess.run(['/bin/bash', str(self.scripts / name), *args],
                                 env=dict(self.env, **environment), text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        self.output = result.stdout
+        self.assertNotIn('PRIVATE_TEST_VALUE', self.output)
         self.assertEqual(result.returncode, expected, result.stdout)
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
@@ -135,7 +143,8 @@ class InstallerScripts(unittest.TestCase):
             self.write(self.user / 'recovery.json', json.dumps({'stage': stage}))
             self.write(self.system / 'runtime/sleep-prevention-owned', 'owned')
             calls = self.run_script('preinstall')
-            actions = [c for c in calls if c[0] in ('launchctl', 'omg-recovery', 'pmset')]
+            actions = [c for c in calls if c[0] in ('omg-recovery', 'pmset') or
+                       (c[0] == 'launchctl' and c[1] not in ('print', 'print-disabled'))]
             self.assertEqual(actions, [
                 ['omg-recovery', 'upgrade-check', '--config', str(self.system / 'config.yaml')],
                 ['launchctl', 'bootout', 'gui/501/com.opensurge.control'],
@@ -175,7 +184,9 @@ class InstallerScripts(unittest.TestCase):
                 for name in ('omg', 'opensurge-install-config'):
                     self.write(self.system / 'bin' / name, (self.bin / name).read_text(), executable=True)
                 for name in ('com.opensurge.control.plist', 'com.opensurge.helper.plist'):
-                    self.write(self.system / 'share' / name, (REPO / 'packaging/launchd' / name).read_text())
+                    source = (REPO / 'packaging/launchd' / name).read_text()
+                    self.write(self.system / 'share' / name, source.replace('/Library/', f'{self.fs}/Library/'))
+                self.write(self.fs / 'Library/PrivilegedHelperTools/com.opensurge.helper', 'new helper', executable=True)
                 self.write(self.system / 'share/config.yaml', 'fixture: example')
                 self.write(self.system / 'share/opensurge-control', 'new control', executable=True)
                 self.run_script('postinstall')
@@ -187,8 +198,111 @@ class InstallerScripts(unittest.TestCase):
 
     def test_failed_gateway_cleanup_preserves_helper_and_sleep_marker(self):
         calls = self.run_script('preinstall', expected=9, FIXTURE_STOP_EXIT='9')
-        self.assertFalse(any(c[0] == 'pmset' or c[-1] == 'system/com.opensurge.helper' for c in calls))
+        self.assertFalse(any(c[0] == 'pmset' or c == ['launchctl', 'bootout', 'system/com.opensurge.helper']
+                             for c in calls))
         self.assertTrue((self.system / 'runtime/sleep-prevention-owned').exists())
+
+    def test_disabled_job_stops_upgrade_before_shutdown(self):
+        for service in ('helper', 'control'):
+            with self.subTest(service=service):
+                calls = self.run_script('preinstall', expected=1, FIXTURE_DISABLED=service)
+                self.assertIn(f'com.opensurge.{service} is disabled', self.output)
+                self.assertIn('System Settings', self.output)
+                self.assertTrue(all(c[1] in ('print', 'print-disabled') for c in calls if c[0] == 'launchctl'))
+                self.assertFalse(any(c[0] in ('kill', 'pmset') or c[1] == 'upgrade-stop' for c in calls))
+                self.assertTrue((self.system / 'runtime/sleep-prevention-owned').exists())
+
+    def test_query_denied_does_not_mean_unregistered(self):
+        calls = self.run_script('preinstall', expected=1, FIXTURE_UNREADABLE='control')
+        self.assertIn('gui/501/com.opensurge.control launchctl print failed (exit 77)', self.output)
+        self.assertFalse(any(c[:2] == ['launchctl', 'bootout'] for c in calls))
+
+    def test_disabled_during_registration_stops_retries(self):
+        calls = self.run_script('postinstall', expected=5, FIXTURE_DISABLE_DURING_BOOTSTRAP='helper')
+        self.assertIn('system/com.opensurge.helper is disabled', self.output)
+        self.assertEqual(sum(c[:2] == ['launchctl', 'bootstrap'] for c in calls), 1)
+        self.assertFalse(any(c[:2] == ['launchctl', 'enable'] for c in calls))
+
+    def test_conflicting_job_is_not_unloaded(self):
+        (self.fs / 'control').touch()
+        calls = self.run_script('preinstall', expected=1, FIXTURE_CONFLICT='control')
+        self.assertIn('gui/501/com.opensurge.control registration conflict', self.output)
+        self.assertFalse(any(c[:2] == ['launchctl', 'bootout'] for c in calls))
+
+    def test_stuck_helper_blocks_replacement(self):
+        (self.fs / 'helper').touch()
+        calls = self.run_script('preinstall', expected=1, FIXTURE_STUCK='helper')
+        self.assertIn('system/com.opensurge.helper bootout timed out', self.output)
+        self.assertEqual(calls.count(['sleep', '0.25']), 20)
+
+    def test_waits_for_delayed_bootout_then_retries_transient_failure(self):
+        (self.fs / 'control').touch()
+        calls = self.run_script('postinstall', FIXTURE_DELAY='control', FIXTURE_TRANSIENT='control')
+        actions = [c[:3] for c in calls if c[0] == 'sleep' or c[:2] in
+                   (['launchctl', 'bootstrap'], ['launchctl', 'bootout'])]
+        self.assertEqual(actions, [
+            ['launchctl', 'bootstrap', 'system'],
+            ['launchctl', 'bootout', 'gui/501/com.opensurge.control'],
+            ['sleep', '0.25'], ['launchctl', 'bootstrap', 'gui/501'],
+            ['sleep', '1'], ['launchctl', 'bootstrap', 'gui/501']])
+        self.assertIn('gui/501/com.opensurge.control ready', self.output)
+
+    def test_permanent_bootstrap_error_is_bounded_and_preserves_data(self):
+        for service, domain in [('helper', 'system'), ('control', 'gui/501')]:
+            with self.subTest(service=service):
+                self.log.write_text('')
+                calls = self.run_script('postinstall', expected=5, FIXTURE_FAIL=service)
+                self.assertEqual(sum(c[:3] == ['launchctl', 'bootstrap', domain] for c in calls), 3)
+                self.assertIn(f'{domain}/com.opensurge.{service} bootstrap failed (exit 5)', self.output)
+                self.assertIn('Input/output error', self.output)
+                if service == 'helper':
+                    self.assertFalse(any(c[:3] == ['launchctl', 'bootstrap', 'gui/501'] for c in calls))
+                self.assertTrue((self.fs / 'Applications/OpenSurge Menu Bar.app').exists())
+                self.assertEqual((self.system / 'config.yaml').read_text(), 'fixture: existing\n')
+                self.assertEqual((self.user / 'credentials').read_text(), 'fixture-only credentials')
+
+    def test_permission_error_is_not_retried(self):
+        calls = self.run_script('postinstall', expected=77, FIXTURE_DENIED='helper')
+        self.assertEqual(sum(c[:2] == ['launchctl', 'bootstrap'] for c in calls), 1)
+
+    def test_concurrent_registration_requires_matching_job_and_listener(self):
+        calls = self.run_script('postinstall', FIXTURE_RACE='control')
+        self.assertEqual(sum(c[:3] == ['launchctl', 'bootstrap', 'gui/501'] for c in calls), 1)
+        self.assertIn('gui/501/com.opensurge.control ready', self.output)
+
+    def test_concurrent_wrong_program_is_not_accepted(self):
+        self.run_script('postinstall', expected=1, FIXTURE_RACE='helper', FIXTURE_CONFLICT='helper')
+        self.assertIn('system/com.opensurge.helper registration conflict', self.output)
+
+    def test_stale_endpoint_does_not_mask_wrong_listener(self):
+        self.write(self.user / 'control-endpoint.json', '{"pid":102,"url":"http://127.0.0.1:61767"}')
+        calls = self.run_script('postinstall', expected=1, FIXTURE_NOT_READY='control')
+        self.assertIn('gui/501/com.opensurge.control readiness timed out', self.output)
+        self.assertIn('control-error.log', self.output)
+        self.assertEqual(calls.count(['sleep', '0.5']), 40)
+
+    def test_crashed_helper_reports_last_exit_without_starting_control(self):
+        calls = self.run_script('postinstall', expected=1, FIXTURE_CRASH='helper')
+        self.assertIn('system/com.opensurge.helper readiness timed out (last exit code: 78)', self.output)
+        self.assertFalse(any(c[:3] == ['launchctl', 'bootstrap', 'gui/501'] for c in calls))
+
+    def test_wrong_plist_label_fails_before_registration(self):
+        plist = self.system / 'share/com.opensurge.helper.plist'
+        self.write(plist, plist.read_text().replace('com.opensurge.helper', 'other', 1))
+        calls = self.run_script('postinstall', expected=1)
+        self.assertIn('system/com.opensurge.helper invalid service plist', self.output)
+        self.assertFalse(any(c[0] == 'launchctl' for c in calls))
+
+    def test_existing_damaged_plists_are_replaced_with_correct_modes(self):
+        helper = self.fs / 'Library/LaunchDaemons/com.opensurge.helper.plist'
+        control = self.home / 'Library/LaunchAgents/com.opensurge.control.plist'
+        for path in (helper, control):
+            self.write(path, 'damaged')
+            path.chmod(0o666)
+        self.run_script('postinstall')
+        for path in (helper, control):
+            self.assertEqual(plistlib.loads(path.read_bytes())['Label'], path.stem)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
     def test_postinstall_preserves_data_and_installs_exact_user_agent(self):
         self.run_script('postinstall')
