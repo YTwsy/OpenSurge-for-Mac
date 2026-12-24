@@ -4,14 +4,12 @@
 
 ### v0.3.5 主要变化（相对 v0.3.4）
 
-OpenSurge for Mac v0.3.5 修复安装和升级被未完成 DHCP 恢复记录或后台服务禁用阻断的问题，新增独立的安装诊断与修复窗口，并改进异常退出及保留数据卸载后的重装与恢复体验。感谢 @tourusa 在 [#122][i122] 和 [#134][i134] 中反馈恢复阻断并验证升级流程，也感谢 @houyuting0222 在 [#134][i134] 中提供排查日志、诊断报告并验证安装修复。
+OpenSurge for Mac v0.3.5 改进了升级与安装失败时的恢复和诊断体验，解决未完成 DHCP 恢复记录或后台服务被禁用导致的安装阻断。感谢 @tourusa 在 [#122][i122] 和 [#134][i134] 中反馈恢复阻断并验证升级流程，也感谢 @houyuting0222 在 [#134][i134] 中提供排查日志、诊断报告并验证安装修复。
 
-- **新增独立的安装诊断与修复窗口。** 安装脚本失败时，安装器会尝试为当前登录用户打开修复窗口；已安装新版后，也可在屏幕顶部菜单选择 **OpenSurge → 安装诊断与修复…**。系统服务正常且端口 `61767` 可用时，工具会自动尝试恢复用户服务；系统服务需要修复时，选择 **授权修复…** 即可按提示完成授权。
-- **支持在安装前授权启用被禁用的后台服务。** 即使 App 和服务文件尚未安装，或「登录项与扩展」里没有可用开关，也可以在修复窗口选择 **授权启用并修复…**，核对列出的服务后启用。启用系统服务需要 macOS 管理员授权；仅启用当前账户的用户服务时，无需管理员密码。工具会逐项复查；看到 **已解除禁用，请继续安装** 后，关闭安装失败窗口，选择 **重新打开安装包…** 并选中原 `.pkg` 即可继续安装，无需终端、卸载应用或删除配置。
-- **加固后台服务注册并支持脱敏诊断报告。** 安装器在关闭和注册前会核对服务策略与进程身份，等待旧服务退出，对 `launchd` 错误 5（`Bootstrap failed: 5`）最多重试三次，并确认两个服务实际监听就绪。若仍未恢复或状态无法确认，可选择 **复制诊断报告**（或保存为文件）贴到 GitHub 问题中。报告仅包含版本、服务状态和退出码，不含配置、网络地址或凭据，不会自动上传。
-- **未完成 DHCP 恢复也可以升级或保留数据重装。** 安装器会检查旧网关运行归属，保留恢复记录和离线恢复卡。保留数据卸载后，即使旧版命令行工具缺失，也可直接运行新版安装包检查并清理运行状态。
-- **重复停止不会重置恢复进度。** 新版启动时，若确认旧网关已停止且运行记录已清理，会从等待恢复路由器 DHCP 的步骤继续。
-- **静态 IPv4 设置中断后保留原始资料。** 在 Mac 上打开「网络设置」，核对原网络后可重试。遇到资料损坏、快照缺失等情况，先手动检查路由器 DHCP、Mac IPv4 和 DNS。确认网络可用后，可以归档原始资料并结束流程。归档不会修改网络。
+- **新增安装诊断与修复窗口。** 安装失败时会尝试打开，已安装新版后也可从 **OpenSurge → 安装诊断与修复…** 进入；可自动恢复用户服务、按提示授权修复系统服务，并支持一键复制或保存脱敏诊断报告（不含配置、地址或凭据）。
+- **支持安装前授权启用被禁用的后台服务。** 即使尚未装好 App 或「登录项与扩展」无可用开关，也可在修复窗口选择 **授权启用并修复…**，解除禁用后点 **重新打开安装包…** 继续安装，无需终端或删除配置。
+- **加固后台服务注册检查。** 安装器会核对服务状态与进程身份，等待旧服务退出，对 `Bootstrap failed: 5` 最多重试三次，并确认两个服务监听就绪。
+- **支持未完成 DHCP 恢复时升级与重装。** 升级和保留数据重装会保留恢复记录与离线恢复卡；重复停止不会重置恢复进度，静态 IPv4 中断或资料损坏时也可在「网络设置」核对后重试或归档（归档不修改网络）。
 
 ### 升级前
 
@@ -69,14 +67,12 @@ OpenSurge for Mac 自有代码采用 `GPL-3.0-only`。安装后可在 `/Library/
 
 ### v0.3.5 highlights since v0.3.4
 
-OpenSurge for Mac v0.3.5 fixes installation and upgrade failures caused by pending DHCP recovery records or disabled background services, adds a standalone Installation Repair window, and improves reinstalls and recovery after unexpected exits or keep-data uninstalls. Thanks to @tourusa for reporting the recovery upgrade block and verifying the fix in [#122][i122] and [#134][i134], and to @houyuting0222 for sharing detailed logs and diagnostic reports and verifying installation repair in [#134][i134].
+OpenSurge for Mac v0.3.5 improves installation and upgrade recovery, fixing blocks caused by pending DHCP recovery records or disabled background services. Thanks to @tourusa for reporting the recovery upgrade block and verifying the fix in [#122][i122] and [#134][i134], and to @houyuting0222 for sharing detailed logs and diagnostic reports and verifying installation repair in [#134][i134].
 
-- **Standalone Installation Repair window.** If an installation script fails, the installer tries to open a repair window for the logged-in user. In the updated app, you can also choose **OpenSurge → Installation Repair…** from the menu bar. When the system service is ready and port `61767` is free, the tool tries to restore the user service automatically. Choose **Authorize Repair…** when the system service needs repair.
-- **Authorize enabling disabled background services before installation.** Even before the app or service files are installed, or when Login Items & Extensions has no usable switch, choose **Enable & Repair…** in the repair window and review the listed services. Enabling the system service requires macOS administrator approval; enabling only the user service for your account requires no administrator password. Repair checks each result. When it shows **Services enabled. Resume installation.**, close the failed installer window, choose **Reopen Package…**, and select the original `.pkg` to finish installation without Terminal, uninstalling or removing configuration.
-- **Hardened service registration and redacted diagnostic reports.** Before stopping or registering services, the installer checks service policy and job identity, waits for previous jobs to exit, makes up to three registration attempts on `launchd` error 5 (`Bootstrap failed: 5`), and verifies that both services are listening. If a service stays unavailable or cannot be verified, choose **Copy Report** (or save it to a file) and paste it into a GitHub issue. Reports include versions, service states and exit codes, exclude configuration, network addresses and credentials, and are never uploaded automatically.
-- **Upgrade or reinstall with DHCP recovery still pending.** The installer checks live gateway ownership and preserves recovery records and the offline recovery card. Reinstalling after removing the app while keeping data works even when the old CLI is missing.
-- **Repeated stops preserve recovery progress.** If the updated service confirms that a previous takeover stopped and its runtime was cleared, recovery resumes at the router DHCP step.
-- **Keep the original snapshot after interrupted static IPv4 setup.** Open Network Settings on the Mac and check the original network before retrying. If records are damaged or missing a snapshot, manually check router DHCP, Mac IPv4 and DNS. Once the network works, you can archive the records and end the workflow without changing network settings.
+- **Standalone Installation Repair window.** Tries to open when installation fails, and is also available from **OpenSurge → Installation Repair…** in the updated app. It restores the user service automatically when possible, guides administrator approval for the system service, and lets you copy or save a redacted diagnostic report (excluding configuration, addresses and credentials).
+- **Authorize enabling disabled background services before installation.** Even before the app is installed or when Login Items & Extensions has no usable switch, choose **Enable & Repair…** in the repair window, then **Reopen Package…** to resume installation without Terminal or removing configuration.
+- **Hardened background service registration.** The installer checks service policy and job identity, waits for previous jobs to exit, retries `Bootstrap failed: 5` up to three times, and verifies that both services are listening.
+- **Upgrade or reinstall with DHCP recovery pending.** Upgrades and keep-data reinstalls preserve recovery records and the offline card. Repeated stops keep recovery progress, and interrupted static IPv4 setup or damaged records can be reviewed, retried or archived in Network Settings without modifying the network.
 
 ### Before upgrading
 
