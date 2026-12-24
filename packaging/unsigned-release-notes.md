@@ -1,18 +1,18 @@
-[简体中文](#v035-rc2-安装诊断与修复) · [English](#english)
+[简体中文](#v035-rc3-授权启用后台服务) · [English](#english)
 
 > **v0.3 series codename · Verdilion**
 
-### v0.3.5-rc.2 安装诊断与修复
+### v0.3.5-rc.3 授权启用后台服务
 
-这是预发布版本。针对 [#134][i134] 中反馈的后台服务注册失败（`Bootstrap failed: 5`），RC.2 增加了自动重试和独立修复窗口。已安装 RC.1 的用户请手动下载对应的安装包，无需先卸载或删除配置。
+RC.2 的诊断报告显示，两个 OpenSurge 后台服务可能在安装前就已被禁用，而「登录项与扩展」里没有可用的开关。RC.3 将授权启用加入安装包自带的修复窗口，即使 App 和服务文件都还没装好，也能处理这种情况。详见 [#134][i134]。
 
-- **自动修复。** 安装器会等待旧服务退出，对错误 5 最多尝试注册三次，并检查两个服务是否就绪。系统服务正常、端口可用时，修复工具会尝试恢复用户服务。
-- **需要授权时给出指引。** 安装脚本失败时，安装器会尝试打开修复窗口。也可在新版 App 的 **OpenSurge → 安装诊断与修复…** 中打开。系统服务需要修复时，选择**授权修复…**。若后台活动已禁用，选择**打开系统设置**，检查相应开关后重新检测。
-- **一键反馈。** 若仍未恢复，选择**复制诊断报告**，即可将版本、服务状态和错误码粘贴到 GitHub 问题中。报告不含配置、网络地址或凭据，不会自动上传。
+1. 如果安装因后台服务被禁用而中断，在修复窗口选择 **授权启用并修复…**，核对要启用的服务。启用系统服务需要 macOS 管理员授权。仅启用当前账户的用户服务时，无需管理员密码。
+2. 修复工具会逐项复查。看到 **已解除禁用，请继续安装** 后，关闭原来的失败窗口，选择 **重新打开安装包…**，再次打开下载的 RC.3 安装包。
+3. 如果仍有服务被禁用或状态无法确认，选择 **复制诊断报告** 并贴到 GitHub。报告包含版本、服务状态和错误码。配置、网络地址和凭据均不在报告中。
 
-如果 macOS 安装器已显示失败，请在修复后重新运行原安装包，完成安装。
+从旧版升级请手动下载对应的 RC.3 安装包。修复过程无需终端、卸载应用或删除配置。RC.2 的注册重试和用户服务自动修复继续可用。
 
-[查看 RC.1 到 RC.2 的变更][rcchanges]
+[查看 RC.2 到 RC.3 的变更][rcchanges]
 
 ### 延续 RC.1 的 DHCP 恢复改进
 
@@ -26,7 +26,7 @@
 
 如果 OpenSurge 仍在提供 DHCP，请先安排好其他设备的网络接入，再到「网络设置」停止网关。若无法安全确认运行状态或清理失败，安装会暂停。请保留配置和恢复资料，查看安装日志中的 OpenSurge 错误。安装成功后网关保持停止，按需继续恢复。
 
-[完整变更 v0.3.4...v0.3.5-rc.2][changes]
+[完整变更 v0.3.4...v0.3.5-rc.3][changes]
 
 ### 下载安装包
 
@@ -76,17 +76,17 @@ OpenSurge for Mac 自有代码采用 `GPL-3.0-only`。安装后可在 `/Library/
 
 ## English
 
-### v0.3.5-rc.2 Installation Repair
+### v0.3.5-rc.3 Enable background services during installation
 
-This prerelease adds automatic retries and a standalone repair window for background service registration failures (`Bootstrap failed: 5`) reported in [#134][i134]. If you use RC.1, download the new package manually. You can keep your existing installation and configuration.
+RC.2 diagnostics showed that both OpenSurge background services can be disabled before installation, with no usable switch in Login Items & Extensions. RC.3 adds an enable action to the repair window bundled with the installer. It works before the app or service files are installed. See [#134][i134].
 
-- **Automatic recovery.** The installer waits for previous services to exit, makes up to three registration attempts on error 5 and checks both services. The repair tool tries to restore the user service when the system service is ready and the port is free.
-- **Guided authorization.** If an installation script fails, the installer tries to open the repair window. You can also choose **OpenSurge → Installation Repair…** in the updated app. Choose **Authorize Repair…** to repair the system service. If background activity is disabled, choose **Open Settings**, review the relevant switches and check again.
-- **One-click diagnostics.** Choose **Copy Report** to share versions, service states and exit codes in a GitHub issue. Reports exclude configuration, network addresses and credentials. Nothing is uploaded automatically.
+1. If installation stops because a service is disabled, choose **Enable & Repair…** and review the listed services. The system service requires macOS administrator approval. Enabling only the service for your account requires no administrator password.
+2. The repair tool checks the result for each service. When it shows **Services enabled. Resume installation.**, close the failed installer window, choose **Reopen Package…**, and select the RC.3 package you downloaded.
+3. If a service stays disabled or its status cannot be verified, choose **Copy Report** and paste it into the GitHub issue. The report includes versions, service states and exit codes. It excludes configuration, network addresses and credentials.
 
-If macOS Installer reported a failure, rerun the original package after repair to complete installation.
+To upgrade from an earlier version, download the RC.3 package for your Mac. You can complete the repair without Terminal while keeping your app and configuration. RC.2 registration retries and automatic user service recovery remain available.
 
-[Changes from RC.1 to RC.2][rcchanges]
+[Changes from RC.2 to RC.3][rcchanges]
 
 ### DHCP recovery improvements carried over from RC.1
 
@@ -100,7 +100,7 @@ Thanks for the reports in [#122][i122] and [#134][i134].
 
 If OpenSurge still serves DHCP, arrange connectivity for other devices before stopping the gateway in Network Settings. Installation pauses if the runtime cannot be safely identified or cleanup fails. Keep your configuration and recovery records, and check the installation log for OpenSurge errors. The gateway stays stopped after installation.
 
-[Full changes from v0.3.4 to v0.3.5-rc.2][changes]
+[Full changes from v0.3.4 to v0.3.5-rc.3][changes]
 
 ### Download the installer
 
@@ -148,7 +148,7 @@ OpenSurge for Mac’s own code is licensed under `GPL-3.0-only`. After installat
 
 [mhsource]: https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
 [dnsmasq]: https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.gz
-[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.4...v0.3.5-rc.2
-[rcchanges]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.5-rc.1...v0.3.5-rc.2
+[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.4...v0.3.5-rc.3
+[rcchanges]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.5-rc.2...v0.3.5-rc.3
 [i122]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/122
 [i134]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/134
