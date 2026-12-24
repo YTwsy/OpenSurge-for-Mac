@@ -47,6 +47,7 @@ vi.mock('./api', () => ({
     })),
     recovery: vi.fn(),
     prepareRecovery: vi.fn(),
+    archiveRecovery: vi.fn(),
     discardRecovery: vi.fn(),
     abandonTakeover: vi.fn(),
     applyStatic: vi.fn(),
@@ -1242,6 +1243,22 @@ describe('OpenSurge app shell', () => {
     expect(new URLSearchParams(window.location.search).get('owner')).toBe('gateway-local')
     await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 420, behavior: 'instant' }))
     Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 })
+  })
+
+  it.each(['applying_static', 'review_required'])('requires explicit review for %s without losing the old network data', async stage => {
+    vi.mocked(api.overview).mockResolvedValue({ ...overview, recovery: { ...overview.recovery, stage } })
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '网络设置' }))
+    const archive = await screen.findByRole('button', { name: '已手动核对，归档恢复资料' })
+    expect(screen.queryByRole('button', { name: '放弃恢复并销毁资料' })).toBeNull()
+    if (stage === 'applying_static') expect(await screen.findByRole('button', { name: '重新设置并核对固定 IPv4' })).toBeTruthy()
+    await userEvent.click(archive)
+    expect(api.archiveRecovery).not.toHaveBeenCalled()
+    await userEvent.click(archive)
+    expect(api.archiveRecovery).toHaveBeenCalledOnce()
+    expect(api.restoreMacDHCP).not.toHaveBeenCalled()
+    expect(api.applyStatic).not.toHaveBeenCalled()
   })
 
   it('shows, links, downloads, and can discard the prepared recovery card', async () => {

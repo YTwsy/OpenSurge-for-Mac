@@ -1,35 +1,21 @@
-[简体中文](#v034-主要变化相对-v033) · [English](#english)
+[简体中文](#v035-主要变化相对-v034) · [English](#english)
 
 > **v0.3 series codename · Verdilion**
 
-### v0.3.4 主要变化（相对 v0.3.3）
+### v0.3.5 主要变化（相对 v0.3.4）
 
-OpenSurge for Mac v0.3.4 升级了内置 Mihomo，改进了代理引擎异常退出后的自动恢复。默认仍使用 mixed 协议栈。如果恢复反复失败，可以从“连通性”页直接前往网络设置，手动切换到 gVisor。
+OpenSurge for Mac v0.3.5 改进了升级与安装失败时的恢复和诊断体验，解决未完成 DHCP 恢复记录或后台服务被禁用导致的安装阻断。感谢 @tourusa 在 [#122][i122] 和 [#134][i134] 中反馈恢复阻断并验证升级流程，也感谢 @houyuting0222 在 [#134][i134] 中提供排查日志、诊断报告并验证安装修复。
 
-- **Mihomo 升级到 `1.19.35-opensurge.1`。** 纳入上游 [v1.19.34][mh34] 和 [v1.19.35][mh35] 的修复，包括保留 HTTP 代理 CONNECT 响应后紧跟的数据。继续支持下游 IPv6 接入和独立的本机 IPv6 设置。见 [PR #128][p128]。感谢 @Jubeing 在 [#127][i127] 中建议升级并整理上游变更。
-- **加强 mixed TUN 数据包校验。** 内置核心在读取 TCP 等协议头之前检查报文长度，并跳过无法安全处理的分片。[PR #124][p124] 引入了基于 [SagerNet 上游修复][sager] 的校验补丁，[PR #128][p128] 升级到 [MetaCubeX/sing-tun v0.4.30][sing] 时保留了该补丁。感谢 @tourusa 在 [#122][i122] 中提供崩溃堆栈并建议尝试 gVisor。我们尚未复现触发这次崩溃的原始流量，无法确认问题已完全解决。
-- **Mihomo 自动恢复最多尝试三次。** 网关运行期间，检测到进程退出或连续两次检测到本地控制器拒绝连接时，OpenSurge 会尝试重启 Mihomo。如果故障持续，第二次和第三次尝试前分别至少等待 10 秒和 30 秒。停止网关会取消后续重试。见 [PR #125][p125]。
-- **通过 `http://open.surge` 打开局域网管理页。** 请仅在受信任的局域网启用管理功能。看到“快捷访问”后，使用网关 DNS 的设备可通过该网址跳转到当前管理地址，仍需登录。升级后请应用配置或重启网关一次，让 DNS 转发生效。原来的 IP 地址和二维码继续可用。见 [PR #116][p116]。
-- **局域网管理会自动复查暂时无法读取的地址。** 如果暂时无法确认网卡地址，OpenSurge 会暂停访问并定期复查。确认原网卡、IPv4 地址和子网前缀仍一致后，管理页会自动恢复，此时需要重新登录。如果确认原绑定已失效，请在 Mac 上重新选择地址并保存。见[修复记录][lanfix]。
-- **在设备卡片中确认地址变化。** 旁路由模式下，设备的 IPv4 或 MAC 地址变化时，可在卡片内核对并更新地址，保留名称、规则和出口选择。地址归属不清时会提示核对，避免覆盖其他设备。见 [PR #119][p119]。
-- **修复深色模式下的滚动条背景。** 主窗口和设置窗口的滚动条背景现在会跟随主题切换。见 [PR #117][p117]。感谢 @q2587218416 在 [#115][i115] 中报告问题并提供截图。
-- **恢复从 Finder 拖入 YAML 的功能。** 可以再次将配置文件拖到“本地 mihomo YAML”区域导入。见 [PR #114][p114]。
-- **安装版 `omg` 从任意目录运行时都默认读取网关配置。** 默认路径为 `/Library/Application Support/OpenSurge/config.yaml`，仍可用 `--config` 指定其他文件。见 [PR #123][p123]。
+- **新增安装诊断与修复窗口。** 安装失败时会尝试打开，已安装新版后也可从 **OpenSurge → 安装诊断与修复…** 进入；可自动恢复用户服务、按提示授权修复系统服务，并支持一键复制或保存脱敏诊断报告（不含配置、地址或凭据）。
+- **支持安装前授权启用被禁用的后台服务。** 即使尚未装好 App 或「登录项与扩展」无可用开关，也可在修复窗口选择 **授权启用并修复…**，解除禁用后点 **重新打开安装包…** 继续安装，无需终端或删除配置。
+- **加固后台服务注册检查。** 安装器会核对服务状态与进程身份，等待旧服务退出，对 `Bootstrap failed: 5` 最多重试三次，并确认两个服务监听就绪。
+- **支持未完成 DHCP 恢复时升级与重装。** 升级和保留数据重装会保留恢复记录与离线恢复卡；重复停止不会重置恢复进度，静态 IPv4 中断或资料损坏时也可在「网络设置」核对后重试或归档（归档不修改网络）。
 
-### 何时切换 TUN 协议栈
+### 升级前
 
-日常使用建议保留默认的 **mixed**，由 macOS 处理 TCP、gVisor 处理 UDP。若“连通性”页提示自动恢复失败，可先点 **恢复 Mihomo**，按当前配置重试。若问题反复出现，可试用 **gVisor**，让它同时处理 TCP 和 UDP。OpenSurge 不会自动切换协议栈。
-
-1. 点击 **查看 TUN 协议栈设置**，或前往 **网络设置 → 高级 Mihomo / DNS 设置 → TUN 协议栈**。打开设置不会改变网关状态。
-2. 停止网关。**现有连接会中断。** 使用局域网 DHCP 接管时，还需先按提示完成网络恢复。
-3. 保持 **mihomo TUN** 开启，选择协议栈并点击 **保存网络配置**。手动启动网关后，在同一位置核对 **已保存** 和 **当前运行**。
-
-### 升级说明
-
-- 已有的 `system` 设置会保留。改为其他协议栈并保存后，界面仅提供 `mixed` 和 `gVisor`。下游 IPv6 仍为实验性功能，使用独立的数据路径。
-- 内置 Tailscale 组件随 Mihomo 的依赖版本更新，本版仍为 `1.102.3`。感谢 @saup007 在 [#126][i126] 中提出升级到 `1.106.4` 的建议。我们会继续跟踪上游进展。
-- 协议栈验证与手动切换见 [PR #129][p129] 和 [PR #130][p130]。
-- [完整变更 v0.3.3...v0.3.4][changes]
+- 如果 OpenSurge 仍在提供 DHCP，请先安排好其他设备的网络接入，再到「网络设置」停止网关。若无法安全确认运行状态或清理失败，安装会暂停。请保留配置和恢复资料，查看安装日志中的 OpenSurge 错误。
+- 从旧版或 `v0.3.5-rc.*` 升级无需先卸载，直接运行新版安装包即可保留现有配置与数据。安装成功后网关保持停止，按需继续恢复或手动启动。
+- [完整变更 v0.3.4...v0.3.5][changes]
 
 ### 下载安装包
 
@@ -79,34 +65,20 @@ OpenSurge for Mac 自有代码采用 `GPL-3.0-only`。安装后可在 `/Library/
 
 ## English
 
-### v0.3.4 highlights since v0.3.3
+### v0.3.5 highlights since v0.3.4
 
-OpenSurge for Mac v0.3.4 updates the bundled Mihomo core and improves automatic recovery when the proxy engine exits unexpectedly. The default TUN stack remains mixed. If recovery keeps failing, you can jump from Connectivity to Network settings and switch to gVisor manually.
+OpenSurge for Mac v0.3.5 improves installation and upgrade recovery, fixing blocks caused by pending DHCP recovery records or disabled background services. Thanks to @tourusa for reporting the recovery upgrade block and verifying the fix in [#122][i122] and [#134][i134], and to @houyuting0222 for sharing detailed logs and diagnostic reports and verifying installation repair in [#134][i134].
 
-- **OpenSurge now bundles Mihomo `1.19.35-opensurge.1`.** Upstream fixes from [v1.19.34][mh34] and [v1.19.35][mh35] include preserving data that arrives immediately after an HTTP proxy’s CONNECT response. OpenSurge retains downstream IPv6 support and independent IPv6 settings for the Mac. See [PR #128][p128]. Thanks to @Jubeing for suggesting the upgrade and summarizing the upstream changes in [#127][i127].
-- **The mixed TUN stack checks incoming packets more carefully.** The core checks packet lengths before processing transport headers and skips fragments it cannot handle safely. [PR #124][p124] introduced packet validation based on [SagerNet’s fix][sager]. [PR #128][p128] retained it when upgrading to [MetaCubeX/sing-tun v0.4.30][sing]. Thanks to @tourusa for sharing the crash trace and suggesting gVisor in [#122][i122]. We have yet to reproduce the original traffic that triggered the crash, so we cannot confirm a complete fix.
-- **Automatic recovery can restart Mihomo up to three times per incident.** OpenSurge starts recovery when the process exits or the local controller refuses two consecutive checks. If the problem persists, it waits at least 10 seconds before the second attempt and 30 seconds before the third. Stopping the gateway cancels pending retries. See [PR #125][p125].
-- **Open LAN management at `http://open.surge`.** Enable LAN management on a trusted network. Once **Quick access** appears, devices using the gateway’s DNS can follow the shortcut to the current management address. Sign-in is still required. Apply the configuration or restart the gateway once after upgrading to enable DNS forwarding. The IP address and QR code remain available. See [PR #116][p116].
-- **LAN management recovers after temporary address checks fail.** If OpenSurge cannot verify the network address, it pauses access and checks again periodically. When it confirms the original interface, IPv4 address and subnet prefix, access resumes and you can sign in again. If the original binding is gone, select the address on your Mac and save it again. See the [fix][lanfix].
-- **Confirm address changes on device cards.** In Selective Gateway mode, you can review and update a device’s IPv4 or MAC address while keeping its name, rules and egress choices. Conflicting addresses require verification before you can update the device. See [PR #119][p119].
-- **Scrollbar backgrounds now follow the selected theme.** The main and Settings windows now use dark scrollbar backgrounds in dark mode. See [PR #117][p117]. Thanks to @q2587218416 for reporting the mismatch and sharing a screenshot in [#115][i115].
-- **Drag and drop YAML files in the desktop app again.** Drag a file from Finder onto **Local mihomo YAML** to import it. See [PR #114][p114].
-- **The installed `omg` CLI finds the gateway configuration from any directory.** It defaults to `/Library/Application Support/OpenSurge/config.yaml`. You can still specify a different file with `--config`. See [PR #123][p123].
+- **Standalone Installation Repair window.** Tries to open when installation fails, and is also available from **OpenSurge → Installation Repair…** in the updated app. It restores the user service automatically when possible, guides administrator approval for the system service, and lets you copy or save a redacted diagnostic report (excluding configuration, addresses and credentials).
+- **Authorize enabling disabled background services before installation.** Even before the app is installed or when Login Items & Extensions has no usable switch, choose **Enable & Repair…** in the repair window, then **Reopen Package…** to resume installation without Terminal or removing configuration.
+- **Hardened background service registration.** The installer checks service policy and job identity, waits for previous jobs to exit, retries `Bootstrap failed: 5` up to three times, and verifies that both services are listening.
+- **Upgrade or reinstall with DHCP recovery pending.** Upgrades and keep-data reinstalls preserve recovery records and the offline card. Repeated stops keep recovery progress, and interrupted static IPv4 setup or damaged records can be reviewed, retried or archived in Network Settings without modifying the network.
 
-### When to switch the TUN stack
+### Before upgrading
 
-Keep the default **mixed** stack for everyday use. macOS handles TCP and gVisor handles UDP. If **Connectivity** reports that automatic recovery failed, try **Recover Mihomo** with the current settings first. If the issue persists, you can try **gVisor** for both TCP and UDP. OpenSurge never switches stacks automatically.
-
-1. Select **View TUN stack settings** or go to **Network → Advanced Mihomo / DNS settings → TUN stack**. Opening the settings leaves the gateway state unchanged.
-2. Stop the gateway. **This interrupts existing connections.** For Same-LAN DHCP Takeover, also complete network recovery as prompted.
-3. Keep **mihomo TUN** enabled, choose a stack and select **Save network configuration**. Start the gateway manually, then compare **Saved** and **Active** in the same settings.
-
-### Upgrade notes
-
-- OpenSurge preserves an existing `system` setting. Once you save a different stack, the menu offers only `mixed` and `gVisor`. Downstream IPv6 remains experimental and uses a separate packet path.
-- The embedded Tailscale component follows the version pinned by Mihomo and remains at `1.102.3` in this release. Thanks to @saup007 for requesting `1.106.4` in [#126][i126]. We’ll continue tracking the upstream update.
-- See [PR #129][p129] and [PR #130][p130] for stack verification and manual switching.
-- [Full changelog for v0.3.3...v0.3.4][changes]
+- If OpenSurge still serves DHCP, arrange connectivity for other devices before stopping the gateway in Network Settings. Installation pauses if the runtime cannot be safely identified or cleanup fails. Keep your configuration and recovery records, and check the installation log for OpenSurge errors.
+- Upgrading from an earlier version or `v0.3.5-rc.*` does not require uninstalling first. Run the stable package directly to keep your existing configuration and data. The gateway stays stopped after installation.
+- [Full changes from v0.3.4 to v0.3.5][changes]
 
 ### Download the installer
 
@@ -152,25 +124,8 @@ OpenSurge for Mac’s own code is licensed under `GPL-3.0-only`. After installat
 - [Upstream source for OpenSurge-patched Mihomo `1.19.35-opensurge.1`][mhsource]
 - [dnsmasq 2.93 source][dnsmasq]
 
-[mh34]: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34
-[mh35]: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
 [mhsource]: https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
-[sing]: https://github.com/MetaCubeX/sing-tun/tree/v0.4.30
-[sager]: https://github.com/SagerNet/sing-tun/commit/0bdadeb4c934e423ed5ca5b4b7bbd0e1bdb1049f
 [dnsmasq]: https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.gz
-[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.3...v0.3.4
-[lanfix]: https://github.com/YTwsy/OpenSurge-for-Mac/commit/60da9980478d7f3153b2859759158b608b39774f
-[i115]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/115
+[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.4...v0.3.5
 [i122]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/122
-[i126]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/126
-[i127]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/127
-[p114]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/114
-[p116]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/116
-[p117]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/117
-[p119]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/119
-[p123]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/123
-[p124]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/124
-[p125]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/125
-[p128]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/128
-[p129]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/129
-[p130]: https://github.com/YTwsy/OpenSurge-for-Mac/pull/130
+[i134]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/134

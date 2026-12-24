@@ -8,6 +8,7 @@ import { NetworkModeDetail } from '../components/NetworkModeDetail'
 import type { OperationNotification } from '../components/OperationNotifications'
 import { ValidationSummary } from '../components/ValidationSummary'
 import { focusNetworkTarget, networkHashes } from '../networkNavigation'
+import { isLANBrowser } from '../lanAccess'
 import { recoveryLabel } from '../status'
 import type { ControlConfig, DevicePolicyDocument, GatewayPlan, GatewayStatus, NetworkDefaults, NetworkInterfaceOption, Overview, PolicyDevice, PolicySet, TunStack } from '../types'
 import { t } from '../i18n'
@@ -66,15 +67,18 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   const [clientCheckError, setClientCheckError] = useState('')
   const [policyMigration, setPolicyMigration] = useState<PolicyMigration | null>(null)
   const current = overview?.recovery.stage ?? 'idle'
+  const needsReview = current === 'review_required'
+  const applyingStatic = current === 'applying_static'
   const takeoverRunning = ['gateway_active', 'client_validated', 'client_validation_skipped'].includes(current)
   const completion = current === 'complete_static' ? 'complete_static' : 'complete'
-  const stages = ['prepared', 'mac_static', 'router_dhcp_disabled_confirmed', 'gateway_active', 'gateway_stopped_waiting_router_dhcp', 'router_dhcp_restored', completion]
+  const stages = [applyingStatic ? 'applying_static' : 'prepared', 'mac_static', 'router_dhcp_disabled_confirmed', 'gateway_active', 'gateway_stopped_waiting_router_dhcp', 'router_dhcp_restored', completion]
   const currentIndex = stages.indexOf(takeoverRunning ? 'gateway_active' : current)
   const recoveryBlocksConfig = Boolean(overview?.recovery.required && current !== 'prepared')
   const configDirty = Boolean(config && savedConfig && JSON.stringify(config) !== JSON.stringify(savedConfig))
   const gatewayActive = overview?.status.gateway === 'running' || overview?.status.gateway === 'degraded'
   const gatewayStopped = overview?.status.gateway === 'stopped'
   const gatewayInterrupted = overview?.status.runtime_state === 'interrupted'
+  const unmatchedRuntime = config?.gateway.mode === 'same_wifi_dhcp' && gatewayActive && !takeoverRunning
   const dhcpRuntimeDisabled = config?.gateway.mode === 'same_lan'
   const stoppedConfirmed = gatewayStopped && (!overview.presentation || (overview.presentation.state === 'stopped' && !overview.presentation.busy))
   const configurationEditable = !busy && !networkDefaultsBusy && stoppedConfirmed && !recoveryBlocksConfig
@@ -253,7 +257,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   }
 
   const controlGateway = async (action: 'start' | 'stop') => {
-    if (!config || config.gateway.mode === 'same_wifi_dhcp') return
+    if (!config || (config.gateway.mode === 'same_wifi_dhcp' && action === 'start')) return
     if (action === 'start' && configDirty) {
       notifyError(t('启动网关失败'), t('网络配置尚未保存。请先保存配置，再启动网关。'))
       return
@@ -306,7 +310,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
     try {
       switch (current) {
       case 'idle': case 'complete': case 'complete_static': await api.prepareRecovery(); break
-      case 'prepared': await api.applyStatic(); break
+      case 'prepared': case 'applying_static': await api.applyStatic(); break
       case 'mac_static': await api.probeDHCP(); break
       case 'router_dhcp_disabled_confirmed': await waitForOperation((await api.gateway('start')).id); break
       case 'gateway_active': case 'client_validated': case 'client_validation_skipped': await waitForOperation((await api.gateway('stop')).id); break
@@ -323,8 +327,19 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
       if (lifecycleAction === 'stop') onNotify({ tone: 'success', title: t('停止网关成功'), message: t('网关已停止，请继续恢复路由器 DHCP 与 Mac 网络。') })
     } catch (cause) {
       const failure = cause instanceof Error ? cause.message : String(cause)
+      if (current === 'prepared' || applyingStatic || lifecycleAction) await onChanged().catch(() => {})
       notifyError(t(lifecycleAction ? lifecycleAction === 'start' ? '启动网关失败' : '停止网关失败' : '操作未完成'), failure)
     }
+    finally { setBusy(false) }
+  }
+
+  const archiveRecovery = async () => {
+    if (!window.confirm(t('我已核对路由器 DHCP、Mac 的 IPv4 和 DNS，确认当前网络设置可用。归档会保留原始记录并结束本次流程，不会更改网络或验证 DHCP。继续吗？'))) return
+    setBusy(true)
+    try {
+      await api.archiveRecovery()
+      await onChanged()
+    } catch (cause) { notifyError(t('操作未完成'), cause) }
     finally { setBusy(false) }
   }
 
@@ -568,7 +583,15 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
       </div>
       <div className="notice">{t('如果上次运行启用了系统代理协同，HTTP/HTTPS 会恢复为 OpenSurge 启动前保存的状态；接管期间的手动修改也会被该快照替换。')}</div>
     </section>}
-    {config && !gatewayInterrupted && config.gateway.mode !== 'same_wifi_dhcp' && <section className="section gateway-lifecycle-control">
+    {!gatewayInterrupted && (needsReview || applyingStatic) && <section className="section">
+      <SectionTitle title={applyingStatic ? '固定 IPv4 设置待核对' : '需要人工核对网络设置'} subtitle={applyingStatic
+        ? '上次设置可能已经改变 Mac 的 IPv4。请核对当前网络。若仍在原网络，可在下方重试。'
+        : '恢复资料不完整或与当前网络配置不符。请先在路由器和 Mac 系统设置中核对 DHCP、IPv4 与 DNS。'} />
+      <div className="notice warn">{t('其他设备需要可用的 DHCP 服务器或静态地址。归档只保存原始资料并结束流程，不会自动修复网络。')}</div>
+      {isLANBrowser() ? <p>{t('请在 Mac 上打开 OpenSurge 完成核对。')}</p>
+        : <button id={needsReview && !gatewayActive ? 'gateway-control' : undefined} className="danger" disabled={busy || !gatewayStopped || overview?.presentation?.busy} onClick={() => void archiveRecovery()}>{t('已手动核对，归档恢复资料')}</button>}
+    </section>}
+    {config && !gatewayInterrupted && (unmatchedRuntime || (config.gateway.mode !== 'same_wifi_dhcp' && (!needsReview || gatewayActive))) && <section className="section gateway-lifecycle-control">
       <SectionTitle title="网关运行控制" subtitle="使用已保存的网络配置启动或停止；总览页的按钮只负责导航到这里" />
       <div className="gateway-lifecycle-row">
         <div>
@@ -581,7 +604,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
       {!gatewayActive && configDirty && <div className="notice warn">{t('网络配置有未保存的修改。保存后才能启动网关。')}</div>}
       {!gatewayActive && !gatewayStopped && <div className="notice warn">{t('当前网关状态无法确认；为避免重复启动，运行控制暂时不可用。')}</div>}
     </section>}
-    {config?.gateway.mode === 'same_wifi_dhcp' && !gatewayInterrupted && <>
+    {config?.gateway.mode === 'same_wifi_dhcp' && !gatewayInterrupted && !needsReview && !unmatchedRuntime && <>
       {plan && <section className="section">
         <SectionTitle title="当前网络快照" subtitle={`${plan.snapshot.network_service} · ${plan.snapshot.interface}`} />
         <div className="inventory"><span>Mac {plan.snapshot.ipv4}</span>{plan.snapshot.router && <span>Router <RouterAddress router={plan.snapshot.router} showHint /></span>}<span>{plan.snapshot.ipv6_default ? 'IPv6 default active' : 'No IPv6 default'}</span><span>{plan.protected_ipv4.length} protected IPv4</span></div>
@@ -947,6 +970,7 @@ function ConfigSwitch({ label, accessibleLabel = label, checked, disabled = fals
 function actionLabel(stage: string) {
   switch (stage) {
   case 'idle': case 'complete': case 'complete_static': return t('保存网络快照与离线恢复卡')
+  case 'applying_static': return t('重新设置并核对固定 IPv4')
   case 'prepared': return t('将 Mac 切换为固定 IPv4')
   case 'mac_static': return t('已关闭路由器 DHCP，执行 OFFER 探测')
   case 'router_dhcp_disabled_confirmed': return t('启动 OpenSurge')

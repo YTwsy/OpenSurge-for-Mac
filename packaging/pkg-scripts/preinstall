@@ -4,29 +4,48 @@ set -euo pipefail
 ROOT="/Library/Application Support/OpenSurge"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RECOVERY_CLI="$SCRIPT_DIR/omg-recovery"
-# shellcheck source=packaging/pkg-scripts/recovery-state.sh
-source "$SCRIPT_DIR/recovery-state.sh"
 # shellcheck source=packaging/pkg-scripts/installed-processes.sh
 source "$SCRIPT_DIR/installed-processes.sh"
+# shellcheck source=packaging/pkg-scripts/installer-services.sh
+source "$SCRIPT_DIR/installer-services.sh"
 CONSOLE_USER="$(stat -f '%Su' /dev/console)"
 [[ "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]] || { echo "OpenSurge upgrade requires a logged-in GUI user" >&2; exit 1; }
 
-USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')"
+source "$SCRIPT_DIR/repair-window.sh"
+trap 'opensurge_install_exit "$?" preinstall' EXIT
+REPAIR_STEP=account
+USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')"
+[[ "$USER_HOME" == /* && "$USER_HOME" != "/" && "$USER_HOME" != "/Users" && -d "$USER_HOME" ]] || {
+  echo "OpenSurge: cannot resolve the console user's home directory." >&2
+  exit 1
+}
 UID_VALUE="$(id -u "$CONSOLE_USER")"
-RECOVERY="$USER_HOME/Library/Application Support/OpenSurge/recovery.json"
-
-if [[ -f "$RECOVERY" ]]; then
-  RECOVERY_STAGE="$(/usr/bin/plutil -extract stage raw -o - "$RECOVERY" 2>/dev/null || true)"
-  if [[ -z "$RECOVERY_STAGE" ]]; then
-    echo "OpenSurge recovery state is unreadable; refusing to upgrade: $RECOVERY" >&2
+# The per-user recovery journal belongs to Control Service. It must survive
+# both an upgrade and a keep-data reinstall, including incomplete writes.
+id -Gn "$CONSOLE_USER" | tr ' ' '\n' | grep -qx admin || { echo "OpenSurge installation requires an administrator account" >&2; exit 1; }
+REPAIR_STEP=gateway
+CONFIG="$ROOT/config.yaml"
+UPGRADE=0
+if [[ -f "$CONFIG" ]]; then
+  UPGRADE=1
+  [[ -x "$RECOVERY_CLI" ]] || { echo "OpenSurge package recovery CLI is missing" >&2; exit 3; }
+  if ! "$RECOVERY_CLI" upgrade-check --config "$CONFIG"; then
+    echo "OpenSurge preinstall: runtime check failed before stopping the app. Check Network Settings and retry." >&2
     exit 2
   fi
-  if ! opensurge_recovery_stage_is_terminal "$RECOVERY_STAGE"; then
-    echo "OpenSurge recovery is incomplete at stage $RECOVERY_STAGE. Finish same-LAN DHCP recovery before upgrading: $RECOVERY" >&2
-    exit 2
-  fi
+elif [[ -e "$CONFIG" || -L "$CONFIG" || -e "$ROOT/runtime/state.json" || -e "$ROOT/runtime/prepared-mihomo/state.json" || -e "$ROOT/runtime/system-dns-backups.json" ]]; then
+  echo "OpenSurge preinstall: cannot locate a usable config for existing runtime. Restore config.yaml before retrying." >&2
+  exit 2
 fi
 
+# Check both jobs before interrupting an existing installation.
+opensurge_preflight_job system/com.opensurge.helper /Library/LaunchDaemons/com.opensurge.helper.plist \
+  /Library/PrivilegedHelperTools/com.opensurge.helper
+opensurge_preflight_job "gui/$UID_VALUE/com.opensurge.control" "$USER_HOME/Library/LaunchAgents/com.opensurge.control.plist" \
+  "$USER_HOME/Library/Application Support/OpenSurge/bin/opensurge-control"
+
+REPAIR_JOB=none
+REPAIR_STEP=shutdown
 # Stop processes that can keep old executables open before Installer replaces
 # the payload. The menu bar must exit before the launchd service is booted out,
 # otherwise its unavailable-service recovery can bootstrap a replacement
@@ -40,14 +59,22 @@ if ! opensurge_stop_installed_gui_processes "$UID_VALUE" "$USER_HOME"; then
   exit 3
 fi
 
-if [[ -x "$ROOT/bin/omg" && -f "$ROOT/config.yaml" ]]; then
-  [[ -x "$RECOVERY_CLI" ]] || { echo "OpenSurge package recovery CLI is missing" >&2; exit 3; }
-  "$RECOVERY_CLI" stop --config "$ROOT/config.yaml"
+opensurge_wait_unregistered "gui/$UID_VALUE/com.opensurge.control"
+REPAIR_JOB=none
+REPAIR_STEP=gateway
+if [[ "$UPGRADE" == 1 ]]; then
+  "$RECOVERY_CLI" upgrade-stop --config "$CONFIG" || {
+    result=$?
+    echo "OpenSurge preinstall: gateway cleanup failed. Reopen OpenSurge to review Network Settings and retry." >&2
+    exit "$result"
+  }
 fi
 
+REPAIR_STEP=shutdown
 if [[ -f "$ROOT/runtime/sleep-prevention-owned" ]]; then
   /usr/bin/pmset -a disablesleep 0
   rm -f "$ROOT/runtime/sleep-prevention-owned"
 fi
-launchctl bootout system/com.opensurge.helper 2>/dev/null || true
+/bin/launchctl bootout system/com.opensurge.helper 2>/dev/null || true
+opensurge_wait_unregistered system/com.opensurge.helper
 exit 0

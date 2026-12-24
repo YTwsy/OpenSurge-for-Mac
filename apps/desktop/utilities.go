@@ -11,7 +11,7 @@ import (
 )
 
 // The same release tag is passed to the native and frontend builds.
-var releaseTag = "v0.3.2"
+var releaseTag = "v0.3.5"
 
 type utilitySnapshot struct {
 	Login     loginitem.Snapshot `json:"login"`

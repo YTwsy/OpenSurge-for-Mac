@@ -1,4 +1,13 @@
 export const englishMessages: Record<string, string> = {
+  '固定 IPv4 设置待核对': 'Check the pending static IPv4 settings',
+  '需要人工核对网络设置': 'Review your network settings',
+  '上次设置可能已经改变 Mac 的 IPv4。请核对当前网络。若仍在原网络，可在下方重试。': 'The last attempt may have changed IPv4 on this Mac. Check the settings. If this is still the original network, you can retry below.',
+  '恢复资料不完整或与当前网络配置不符。请先在路由器和 Mac 系统设置中核对 DHCP、IPv4 与 DNS。': 'The recovery record is incomplete or does not match this network. Check DHCP, IPv4 and DNS on your router and in Mac System Settings.',
+  '其他设备需要可用的 DHCP 服务器或静态地址。归档只保存原始资料并结束流程，不会自动修复网络。': 'Other devices need DHCP or a static address. Archiving saves the original records and ends this workflow without changing the network.',
+  '请在 Mac 上打开 OpenSurge 完成核对。': 'Open OpenSurge on the Mac to complete this review.',
+  '已手动核对，归档恢复资料': 'I checked the settings. Archive recovery data',
+  '重新设置并核对固定 IPv4': 'Retry and verify static IPv4',
+  '我已核对路由器 DHCP、Mac 的 IPv4 和 DNS，确认当前网络设置可用。归档会保留原始记录并结束本次流程，不会更改网络或验证 DHCP。继续吗？': 'I checked router DHCP, IPv4 and DNS on the Mac and confirmed the settings work. Archiving keeps the original records and ends the workflow without changing the network or verifying DHCP. Continue?',
   '当前观察到的设备地址与登记不同。': 'The observed device address differs from its registration.',
   '确认是同一台设备，即可保留原有规则和出口。': 'Confirm it is the same device to keep its existing rules and outbounds.',
   '确认后会保存并应用，网络会短暂中断。': 'Confirmation saves and applies the update, briefly interrupting the network.',

@@ -263,6 +263,9 @@ func New(options Options) (*Server, error) {
 	} else {
 		server.lan.shortcutRunner = HelperClient{SocketPath: "/var/run/opensurge/helper.sock"}
 	}
+	if err := server.resumeStoppedTakeover(context.Background()); err != nil {
+		fmt.Fprintf(os.Stderr, "OpenSurge: cannot update interrupted DHCP recovery: %v\n", err)
+	}
 	return server, nil
 }
 
@@ -292,6 +295,7 @@ func (s *Server) routes(auth func(http.Handler) http.Handler, local bool) http.H
 			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, http.StatusOK, map[string]string{"mode": "local"})
 		})
+		mux.Handle("POST /api/v1/recovery/archive", auth(s.recoveryMutation(s.handleArchiveRecovery)))
 		mux.Handle("GET /api/v1/lan-access", auth(http.HandlerFunc(s.lan.handleConfig)))
 		mux.Handle("PUT /api/v1/lan-access", auth(http.HandlerFunc(s.lan.handleConfig)))
 		mux.Handle("POST /api/v1/lan-access/password", auth(http.HandlerFunc(s.lan.handleResetPassword)))
@@ -303,7 +307,7 @@ func (s *Server) routes(auth func(http.Handler) http.Handler, local bool) http.H
 	}
 	mux.Handle("GET /api/v1/overview", auth(http.HandlerFunc(s.handleOverview)))
 	mux.Handle("GET /api/v1/config", auth(http.HandlerFunc(s.handleControlConfig)))
-	mux.Handle("PUT /api/v1/config", auth(http.HandlerFunc(s.handleControlConfig)))
+	mux.Handle("PUT /api/v1/config", auth(s.recoveryMutation(s.handleControlConfig)))
 	mux.Handle("GET /api/v1/menubar", auth(http.HandlerFunc(s.handleMenuBar)))
 	mux.Handle("GET /api/v1/ui-preferences", auth(http.HandlerFunc(s.handleUIPreferences)))
 	mux.Handle("PUT /api/v1/ui-preferences", auth(http.HandlerFunc(s.handleUIPreferences)))
@@ -316,22 +320,22 @@ func (s *Server) routes(auth func(http.Handler) http.Handler, local bool) http.H
 	mux.Handle("POST /api/v1/gateway/reload", auth(http.HandlerFunc(s.handleGatewayAction)))
 	mux.Handle("POST /api/v1/gateway/restart-mihomo", auth(http.HandlerFunc(s.handleGatewayAction)))
 	mux.Handle("GET /api/v1/recovery", auth(http.HandlerFunc(s.handleRecovery)))
-	mux.Handle("POST /api/v1/recovery", auth(http.HandlerFunc(s.handleRecovery)))
+	mux.Handle("POST /api/v1/recovery", auth(s.recoveryMutation(s.handleRecovery)))
 	mux.Handle("GET /api/v1/recovery/card", auth(http.HandlerFunc(s.handleRecoveryCard)))
-	mux.Handle("POST /api/v1/recovery/discard", auth(http.HandlerFunc(s.handleRecoveryDiscard)))
-	mux.Handle("POST /api/v1/recovery/prepare", auth(http.HandlerFunc(s.handleRecoveryPrepare)))
-	mux.Handle("POST /api/v1/recovery/abandon-takeover", auth(http.HandlerFunc(s.handleAbandonTakeover)))
-	mux.Handle("POST /api/v1/recovery/router-restored", auth(http.HandlerFunc(s.handleRouterRestored)))
-	mux.Handle("POST /api/v1/recovery/manual-finish", auth(http.HandlerFunc(s.handleManualRecoveryFinish)))
-	mux.Handle("POST /api/v1/recovery/client-validated", auth(http.HandlerFunc(s.handleClientValidated)))
-	mux.Handle("POST /api/v1/recovery/client-validation-skip", auth(http.HandlerFunc(s.handleClientValidationSkip)))
-	mux.Handle("POST /api/v1/recovery/keep-static", auth(http.HandlerFunc(s.handleKeepStaticFinish)))
+	mux.Handle("POST /api/v1/recovery/discard", auth(s.stoppedRecoveryMutation(s.handleRecoveryDiscard)))
+	mux.Handle("POST /api/v1/recovery/prepare", auth(s.stoppedRecoveryMutation(s.handleRecoveryPrepare)))
+	mux.Handle("POST /api/v1/recovery/abandon-takeover", auth(s.stoppedRecoveryMutation(s.handleAbandonTakeover)))
+	mux.Handle("POST /api/v1/recovery/router-restored", auth(s.stoppedRecoveryMutation(s.handleRouterRestored)))
+	mux.Handle("POST /api/v1/recovery/manual-finish", auth(s.stoppedRecoveryMutation(s.handleManualRecoveryFinish)))
+	mux.Handle("POST /api/v1/recovery/client-validated", auth(s.recoveryMutation(s.handleClientValidated)))
+	mux.Handle("POST /api/v1/recovery/client-validation-skip", auth(s.recoveryMutation(s.handleClientValidationSkip)))
+	mux.Handle("POST /api/v1/recovery/keep-static", auth(s.stoppedRecoveryMutation(s.handleKeepStaticFinish)))
 	mux.Handle("GET /api/v1/network/discovery", auth(http.HandlerFunc(s.handleNetworkDiscovery)))
 	mux.Handle("GET /api/v1/network/defaults", auth(http.HandlerFunc(s.handleNetworkDefaults)))
 	mux.Handle("GET /api/v1/network/interfaces", auth(http.HandlerFunc(s.handleNetworkInterfaces)))
-	mux.Handle("POST /api/v1/network/apply-static", auth(http.HandlerFunc(s.handleApplyStatic)))
-	mux.Handle("POST /api/v1/network/dhcp-probe", auth(http.HandlerFunc(s.handleDHCPProbe)))
-	mux.Handle("POST /api/v1/network/restore-dhcp", auth(http.HandlerFunc(s.handleRestoreDHCP)))
+	mux.Handle("POST /api/v1/network/apply-static", auth(s.stoppedRecoveryMutation(s.handleApplyStatic)))
+	mux.Handle("POST /api/v1/network/dhcp-probe", auth(s.stoppedRecoveryMutation(s.handleDHCPProbe)))
+	mux.Handle("POST /api/v1/network/restore-dhcp", auth(s.stoppedRecoveryMutation(s.handleRestoreDHCP)))
 	mux.Handle("GET /api/v1/sources", auth(http.HandlerFunc(s.handleSources)))
 	mux.Handle("POST /api/v1/sources", auth(s.sourceMutation(s.handleSources)))
 	mux.Handle("POST /api/v1/sources/{id}/refresh", auth(s.sourceMutation(s.handleSourceRefresh)))
@@ -403,7 +407,7 @@ func (s *Server) handleControlConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, controlConfigFrom(cfg, revision))
 		return
 	}
-	recovery, _ := s.store.Recovery()
+	recovery := s.recoveryView(cfg)
 	if recovery.Required && recovery.Stage != RecoveryPrepared {
 		writeError(w, http.StatusConflict, "recovery_required", "finish network recovery before editing topology")
 		return
@@ -912,9 +916,9 @@ func (s *Server) handleGatewayAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "config_invalid", err.Error())
 		return
 	}
-	recovery, _ := s.store.Recovery()
+	recovery, recoveryErr := s.store.Recovery()
 	if action == "start" && cfg.Gateway.Mode == config.GatewayModeSameWiFiDHCP {
-		if recovery.Stage != RecoveryRouterDHCPDisabledConfirmed {
+		if recoveryForConfig(cfg, recovery, recoveryErr).Stage != RecoveryRouterDHCPDisabledConfirmed {
 			writeError(w, http.StatusConflict, "recovery_precondition", "same-LAN DHCP takeover requires persisted confirmation that router DHCP is disabled")
 			return
 		}
@@ -1012,29 +1016,18 @@ func (s *Server) runOperationLocked(parent context.Context, op Operation, topolo
 		err = s.runner.Run(ctx, op.Kind, s.configPath)
 	}
 	op.UpdatedAt = time.Now().UTC()
+	if err == nil {
+		if saveErr := s.recordGatewayTransition(op.Kind, topology); saveErr != nil {
+			err = fmt.Errorf("gateway %s succeeded but DHCP recovery could not be saved: %w", op.Kind, saveErr)
+		}
+	} else if op.Kind == "start" {
+		err = errors.Join(err, s.recordStartRecoveryFailure(topology, recoveryBefore, err))
+	} else if op.Kind == "reload" {
+		err = errors.Join(err, s.recordReloadRecoveryFailure(topology, recoveryBefore, err, nil))
+	}
+	op.State = "succeeded"
 	if err != nil {
-		op.State = "failed"
-		op.Error = err.Error()
-		if op.Kind == "start" {
-			s.recordStartRecoveryFailure(topology, recoveryBefore, err)
-		}
-		if op.Kind == "reload" {
-			s.recordReloadRecoveryFailure(topology, recoveryBefore, err, nil)
-		}
-	} else {
-		op.State = "succeeded"
-		if topology == config.GatewayModeSameWiFiDHCP && (op.Kind == "start" || op.Kind == "stop") {
-			recovery, _ := s.store.Recovery()
-			recovery.Topology = topology
-			if op.Kind == "start" {
-				recovery.Stage = RecoveryGatewayActive
-				recovery.ClientValidationSkipped = false
-			} else {
-				recovery.Stage = RecoveryGatewayStopped
-			}
-			recovery.Required = true
-			_ = s.store.SaveRecovery(recovery)
-		}
+		op.State, op.Error = "failed", err.Error()
 	}
 	_ = s.store.SaveOperation(op)
 	s.gatewayActivity.update(op)
@@ -1045,20 +1038,20 @@ func (s *Server) runOperationLocked(parent context.Context, op Operation, topolo
 	}
 }
 
-func (s *Server) recordStartRecoveryFailure(topology string, recoveryBefore RecoveryState, startErr error) {
+func (s *Server) recordStartRecoveryFailure(topology string, recoveryBefore RecoveryState, startErr error) error {
 	if topology != config.GatewayModeSameWiFiDHCP || recoveryBefore.Stage != RecoveryRouterDHCPDisabledConfirmed {
-		return
+		return nil
 	}
 	cfg, err := config.LoadRuntime(s.configPath)
 	if err != nil {
-		return
+		return nil
 	}
 	if _, exists, stateErr := runtime.LoadState(runtime.NewPaths(cfg).StateFile); stateErr != nil || exists {
-		return
+		return nil
 	}
 	recoveryBefore.Required = true
 	appendRecoveryNote(&recoveryBefore, "gateway start failed and runtime changes were rolled back; router DHCP may remain disabled; resolve the error and retry, or abandon takeover and recover the LAN: "+startErr.Error())
-	_ = s.store.SaveRecovery(recoveryBefore)
+	return s.store.SaveRecovery(recoveryBefore)
 }
 
 func (s *Server) handleOperation(w http.ResponseWriter, r *http.Request) {
@@ -1098,7 +1091,12 @@ func (s *Server) handleRecovery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	current, _ := s.store.Recovery()
+	cfg, cfgErr := config.LoadRecovery(s.configPath)
+	current, err := s.store.Recovery()
+	if cfgErr != nil || recoveryForConfig(cfg, current, err).Stage == RecoveryReview {
+		writeError(w, http.StatusConflict, "recovery_read_failed", "cannot update incomplete recovery record")
+		return
+	}
 	current.RecoveryNotes = update.RecoveryNotes
 	if err := s.store.SaveRecovery(current); err != nil {
 		writeError(w, http.StatusInternalServerError, "recovery_write_failed", err.Error())
@@ -1169,7 +1167,7 @@ func (s *Server) handleAbandonTakeover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "recovery_snapshot_missing", "saved network recovery data is missing")
 		return
 	}
-	cfg, err := config.LoadRuntime(s.configPath)
+	cfg, err := config.LoadRecovery(s.configPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "config_invalid", err.Error())
 		return
@@ -1380,6 +1378,11 @@ func (s *Server) handleNetworkDefaults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRecoveryPrepare(w http.ResponseWriter, r *http.Request) {
+	current, err := s.store.Recovery()
+	if err != nil || !recoveryTerminal(current.Stage) || current.Required {
+		writeError(w, http.StatusConflict, "recovery_precondition", "finish or review the previous recovery before preparing another snapshot")
+		return
+	}
 	cfg, err := config.Load(s.configPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "config_invalid", err.Error())
@@ -1407,13 +1410,13 @@ func (s *Server) handleRecoveryPrepare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "static_config_invalid", fmt.Sprintf("configured Mac LAN IPv4 %s is incompatible with router %s and subnet mask %s: %v", cfg.Gateway.LANIP, snapshot.Router, snapshot.SubnetMask, err))
 		return
 	}
-	state := RecoveryState{SchemaVersion: SchemaVersion, Stage: RecoveryPrepared, Topology: cfg.Gateway.Mode, NetworkService: snapshot.NetworkService, OriginalIPv4: snapshot.IPv4, OriginalRouter: snapshot.Router, Required: true, NetworkSnapshot: &snapshot}
+	state := RecoveryState{StaticIntentTracked: true, SchemaVersion: SchemaVersion, Stage: RecoveryPrepared, Topology: cfg.Gateway.Mode, NetworkService: snapshot.NetworkService, OriginalIPv4: snapshot.IPv4, OriginalRouter: snapshot.Router, Required: true, NetworkSnapshot: &snapshot}
 	if err := s.store.SaveRecovery(state); err != nil {
 		writeError(w, http.StatusInternalServerError, "recovery_write_failed", err.Error())
 		return
 	}
 	if err := s.store.SaveRecoveryCard(state); err != nil {
-		_ = s.store.SaveRecovery(RecoveryState{SchemaVersion: SchemaVersion, Stage: RecoveryIdle, Topology: cfg.Gateway.Mode})
+		err = errors.Join(err, s.store.SaveRecovery(current))
 		writeError(w, http.StatusInternalServerError, "recovery_card_failed", err.Error())
 		return
 	}
@@ -1427,12 +1430,30 @@ func (s *Server) handleApplyStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, _ := s.store.Recovery()
-	if state.Stage != RecoveryPrepared || state.NetworkSnapshot == nil {
+	if (state.Stage != RecoveryPrepared && state.Stage != RecoveryApplyingStatic) || state.NetworkSnapshot == nil {
 		writeError(w, http.StatusConflict, "recovery_precondition", "prepare a recovery snapshot before setting static IPv4")
 		return
 	}
 	snapshot := state.NetworkSnapshot
+	if cfg.Gateway.Mode != config.GatewayModeSameWiFiDHCP || cfg.Gateway.Interface != snapshot.Interface {
+		writeError(w, http.StatusConflict, "recovery_precondition", "the saved network no longer matches this interface")
+		return
+	}
 	manual := manualConfigForSnapshot(cfg, *snapshot)
+	if state.Stage == RecoveryApplyingStatic {
+		// A laptop can move to another LAN on the same Wi-Fi interface.
+		// Do not replay a previous static address there.
+		current, discoverErr := s.discoverNetwork(r.Context(), manual.NetworkService, manual.Interface)
+		if discoverErr != nil || current.Router != snapshot.Router || current.SubnetMask != snapshot.SubnetMask || current.NetworkService != snapshot.NetworkService || current.Interface != snapshot.Interface {
+			writeError(w, http.StatusConflict, "network_changed", "cannot confirm the original LAN; review the network settings on this Mac")
+			return
+		}
+	}
+	state.Stage, state.Required = RecoveryApplyingStatic, true
+	if err := s.store.SaveRecovery(state); err != nil {
+		writeError(w, http.StatusInternalServerError, "recovery_write_failed", err.Error())
+		return
+	}
 	if err := s.networkRunner.SetManual(r.Context(), s.configPath, manual); err != nil {
 		writeError(w, http.StatusBadGateway, "set_static_failed", err.Error())
 		return
@@ -1624,7 +1645,8 @@ func allowedRecoveryTransition(from, to string) bool {
 		return true
 	}
 	allowed := map[string]string{
-		RecoveryPrepared:                    RecoveryMacStatic,
+		RecoveryPrepared:                    RecoveryApplyingStatic,
+		RecoveryApplyingStatic:              RecoveryMacStatic,
 		RecoveryMacStatic:                   RecoveryRouterDHCPDisabledConfirmed,
 		RecoveryRouterDHCPDisabledConfirmed: RecoveryGatewayActive,
 		RecoveryGatewayStopped:              RecoveryRouterDHCPRestored,
@@ -1783,7 +1805,7 @@ func (s *Server) handleSourceApply(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("running gateway did not reload the selected profile")
 	}
 	if err != nil && gatewayActive {
-		s.recordReloadRecoveryFailure(cfg.Gateway.Mode, recovery, err, result.Rollback)
+		err = errors.Join(err, s.recordReloadRecoveryFailure(cfg.Gateway.Mode, recovery, err, result.Rollback))
 	}
 	s.finishOperation(operation, err)
 	if err != nil {

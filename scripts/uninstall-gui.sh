@@ -20,7 +20,7 @@ CONSOLE_USER="$(stat -f '%Su' /dev/console)"
   echo "No logged-in GUI user; refusing to guess which user data to remove" >&2
   exit 1
 }
-USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')"
+USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')"
 case "$USER_HOME" in
   ""|"/"|"/Users")
     echo "Unsafe home directory resolved for $CONSOLE_USER" >&2

@@ -4,7 +4,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREINSTALL="$ROOT/packaging/pkg-scripts/preinstall"
 POSTINSTALL="$ROOT/packaging/pkg-scripts/postinstall"
-RECOVERY_STATE="$ROOT/packaging/pkg-scripts/recovery-state.sh"
 INSTALLED_PROCESSES="$ROOT/packaging/pkg-scripts/installed-processes.sh"
 RELEASE_DEPS="$ROOT/scripts/prepare-gui-release-deps.sh"
 MIHOMO_BUILD="$ROOT/scripts/build-opensurge-mihomo.sh"
@@ -18,33 +17,21 @@ WEB_INDEX="$ROOT/web/index.html"
 WEB_SHELL="$ROOT/web/src/components/AppShell.tsx"
 UNINSTALLER="$ROOT/scripts/uninstall-gui.sh"
 
-bash -n "$PREINSTALL" "$POSTINSTALL" "$RECOVERY_STATE" "$INSTALLED_PROCESSES" "$ROOT/scripts/uninstall-gui.sh" \
-  "$ROOT/scripts/build-gui-installer.sh" "$ROOT/scripts/build-desktop-app.sh" "$ROOT/scripts/verify-desktop-app.sh" "$RELEASE_DEPS" "$MIHOMO_BUILD" "$RELEASE_VERIFY"
+for script in "$ROOT/packaging/pkg-scripts/repair-window.sh" "$ROOT/scripts/build-installation-repair.sh" \
+  "$ROOT/apps/repair/services.sh" "$ROOT/scripts/repair-helper.sh" "$PREINSTALL" "$POSTINSTALL" "$INSTALLED_PROCESSES" "$ROOT/packaging/pkg-scripts/installer-services.sh" "$ROOT/scripts/uninstall-gui.sh" \
+  "$ROOT/scripts/build-gui-installer.sh" "$ROOT/scripts/build-desktop-app.sh" "$ROOT/scripts/verify-desktop-app.sh" "$RELEASE_DEPS" "$MIHOMO_BUILD" "$RELEASE_VERIFY"; do
+  /bin/bash -n "$script"
+done
 [[ -x "$PREINSTALL" ]] || { echo "preinstall must be executable" >&2; exit 1; }
 [[ -x "$RELEASE_DEPS" && -x "$MIHOMO_BUILD" && -x "$RELEASE_VERIFY" ]] || {
   echo "release preparation, patched mihomo build, and verification scripts must be executable" >&2
   exit 1
 }
 
-# shellcheck source=packaging/pkg-scripts/recovery-state.sh
-source "$RECOVERY_STATE"
-for stage in idle complete complete_static; do
-  opensurge_recovery_stage_is_terminal "$stage" || {
-    echo "terminal recovery stage must allow upgrade: $stage" >&2
-    exit 1
-  }
-done
-for stage in "" prepared mac_static router_dhcp_disabled_confirmed gateway_active client_validated client_validation_skipped gateway_stopped_waiting_router_dhcp router_dhcp_restored unknown; do
-  if opensurge_recovery_stage_is_terminal "$stage"; then
-    echo "incomplete recovery stage must block upgrade: ${stage:-<empty>}" >&2
-    exit 1
-  fi
-done
-
-grep -Fq 'source "$SCRIPT_DIR/recovery-state.sh"' "$PREINSTALL" || {
-  echo "preinstall must use the shared recovery terminal-state guard" >&2
+if grep -Eq 'recovery-state|RECOVERY_STAGE|recovery\.json|ROOT/bin/omg' "$PREINSTALL"; then
+  echo "preinstall must not depend on the old CLI or user recovery journal" >&2
   exit 1
-}
+fi
 grep -Fq 'source "$SCRIPT_DIR/installed-processes.sh"' "$PREINSTALL" || {
   echo "preinstall must scope GUI process handling to installed executables" >&2
   exit 1
@@ -105,9 +92,9 @@ line_of() {
   awk -v pattern="$pattern" 'index($0, pattern) { print NR; exit }' "$file"
 }
 
-recovery_line="$(line_of 'RECOVERY_STAGE=' "$PREINSTALL")"
+recovery_line="$(line_of '"$RECOVERY_CLI" upgrade-check' "$PREINSTALL")"
 gui_stop_line="$(line_of 'opensurge_stop_installed_gui_processes "$UID_VALUE" "$USER_HOME"' "$PREINSTALL")"
-stop_line="$(line_of '"$RECOVERY_CLI" stop' "$PREINSTALL")"
+stop_line="$(line_of '"$RECOVERY_CLI" upgrade-stop' "$PREINSTALL")"
 helper_line="$(line_of 'bootout system/com.opensurge.helper' "$PREINSTALL")"
 sleep_release_line="$(line_of 'sleep-prevention-owned' "$PREINSTALL")"
 
@@ -388,6 +375,7 @@ grep -Fq 'verify-unsigned-gui-installer.sh' "$RELEASE_WORKFLOW" || {
   exit 1
 }
 
+"$ROOT/tests/packaging/check-repair.sh"
 python3 "$ROOT/tests/packaging/test_installer.py"
 python3 "$ROOT/tests/packaging/test_mihomo_cache.py"
 echo "GUI packaging checks passed"

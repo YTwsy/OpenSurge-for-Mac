@@ -693,8 +693,8 @@ func TestApplyStaticWarnsWhenMacStillUsesDHCP(t *testing.T) {
 		t.Fatalf("manual setup was not attempted: %#v", network.manual)
 	}
 	state, _ := server.store.Recovery()
-	if state.Stage != RecoveryPrepared {
-		t.Fatalf("unverified fixed IPv4 advanced recovery to %s", state.Stage)
+	if state.Stage != RecoveryApplyingStatic {
+		t.Fatalf("unverified fixed IPv4 lost the pending transition: %s", state.Stage)
 	}
 }
 
@@ -1743,7 +1743,7 @@ func TestGatewayReloadPreservesActiveTakeoverStage(t *testing.T) {
 
 func TestGatewayStartUsesAuthoritativeWorkspaceWithoutPolicyVisit(t *testing.T) {
 	server := newTestServer(t)
-	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true}); err != nil {
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true, NetworkSnapshot: &macosnetwork.Snapshot{NetworkService: "Wi-Fi", Interface: "en0"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.store.SaveProfileOverlay([]byte(policyWorkspaceOverlayFixture)); err != nil {
@@ -1774,7 +1774,7 @@ func TestGatewayStartUsesAuthoritativeWorkspaceWithoutPolicyVisit(t *testing.T) 
 
 func TestGatewayStartRejectsSnapshotCapturedWhileAlreadyRunning(t *testing.T) {
 	server := newTestServer(t)
-	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true}); err != nil {
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryRouterDHCPDisabledConfirmed, Required: true, NetworkSnapshot: &macosnetwork.Snapshot{NetworkService: "Wi-Fi", Interface: "en0"}}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadRuntime(server.configPath)
@@ -1881,7 +1881,7 @@ func TestGatewayRestartMihomoRejectsPreviousBootRuntime(t *testing.T) {
 
 func TestGatewayStopAcceptsSkippedClientValidation(t *testing.T) {
 	server := newTestServer(t)
-	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryClientValidationSkipped, ClientValidationSkipped: true, Required: true}); err != nil {
+	if err := server.store.SaveRecovery(RecoveryState{Stage: RecoveryClientValidationSkipped, ClientValidationSkipped: true, Required: true, NetworkSnapshot: &macosnetwork.Snapshot{NetworkService: "Wi-Fi", Interface: "en0"}}); err != nil {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:61767/api/v1/gateway/stop", nil)

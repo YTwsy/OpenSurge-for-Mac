@@ -160,3 +160,25 @@ func TestEnableDevicePolicyPreservesExistingDocuments(t *testing.T) {
 		})
 	}
 }
+
+func TestRepairInstallRetainsInvalidDesiredNetwork(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := config.Default()
+	cfg.DHCP.RangeStart = "invalid"
+	cfg.DHCP.Enabled = true
+	cfg.DevicePolicy.File = filepath.Join(dir, "existing.json")
+	before := []byte(config.Render(cfg))
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadRuntime(path); err == nil {
+		t.Fatal("fixture must be invalid for start")
+	}
+	if err := EnableDevicePolicy(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(before, got) {
+		t.Fatal("repair installer changed existing configuration", err)
+	}
+}

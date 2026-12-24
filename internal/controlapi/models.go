@@ -115,6 +115,7 @@ type SleepPreventionStatus struct {
 }
 
 type RecoveryState struct {
+	StaticIntentTracked     bool                   `json:"static_intent_tracked,omitempty"`
 	SchemaVersion           int                    `json:"schema_version"`
 	Stage                   string                 `json:"stage"`
 	Topology                string                 `json:"topology,omitempty"`
@@ -321,6 +322,8 @@ type TailscaleSubnetRouteConflict struct {
 const (
 	RecoveryIdle                        = "idle"
 	RecoveryPrepared                    = "prepared"
+	RecoveryApplyingStatic              = "applying_static"
+	RecoveryReview                      = "review_required"
 	RecoveryMacStatic                   = "mac_static"
 	RecoveryRouterDHCPDisabledConfirmed = "router_dhcp_disabled_confirmed"
 	RecoveryGatewayActive               = "gateway_active"

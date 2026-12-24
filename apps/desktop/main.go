@@ -63,6 +63,7 @@ func main() {
 		log.Fatal("Cannot locate the user LaunchAgent")
 	}
 	host.services = servicelife.New(os.Getuid(), homeDirectory, directory == defaultDirectory || *smokeActions, runner, host.readMenuStatus)
+	host.repairAvailable = !*smokeActions && directory == defaultDirectory && native.IsInstalledApp()
 	host.initUtilities(directory == defaultDirectory, *smokeActions)
 	host.initUninstaller(directory == defaultDirectory, *smokeActions)
 	host.activity = trayactivity.New(func(ctx context.Context) ([]byte, error) {
@@ -166,7 +167,21 @@ func main() {
 			if (directory == defaultDirectory && native.IsInstalledApp()) || (*smokeActions && bundleIdentifier == "com.opensurge.menubar") {
 				ctx, done := context.WithTimeout(lifetime, 20*time.Second)
 				if err := host.reconnect(ctx); err != nil {
-					log.Print("Control Service could not be woken; use Reconnect to retry")
+					log.Print("Control Service could not be woken; use Installation Repair or Reconnect")
+					host.showInstallationRepair()
+				} else if host.repairAvailable && host.status.Snapshot().Status == nil {
+					// launchctl can return success before the process begins listening.
+					// Give a cold start time to complete before presenting repair.
+					go func() {
+						select {
+						case <-lifetime.Done():
+							return
+						case <-time.After(8 * time.Second):
+							if host.status.Refresh(lifetime).Status == nil && lifetime.Err() == nil {
+								host.showInstallationRepair()
+							}
+						}
+					}()
 				}
 				done()
 			}

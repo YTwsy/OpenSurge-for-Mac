@@ -47,6 +47,61 @@ Prerelease builds display their complete `rc.N` version. They are not offered an
 older stable release, while the stable release with the same base version is
 still detected when it becomes available.
 
+### Upgrade or reinstall after interrupted recovery
+
+If OpenSurge serves DHCP, plan for client connectivity before stopping the
+gateway in **Network Settings**. Run the v0.3.5 installer directly, including
+after a keep-data uninstall. Recovery records remain available. The gateway
+stays stopped after installation. Resume recovery in **Network Settings**.
+
+If a static IPv4 change was interrupted or an older version left a prepared
+record, check that you are on the original network before retrying. For damaged
+or incomplete records, manually check router DHCP, Mac IPv4 and DNS. Make sure
+other devices have DHCP or static addresses before archiving on the Mac.
+Archiving copies the original records to
+`~/Library/Application Support/OpenSurge/recovery-archive-*` and ends the
+workflow without changing settings or verifying client connectivity.
+
+### Installation Repair
+
+Starting with v0.3.5, the installer tries to open a repair window in the current
+desktop session if an installation script fails. You can also choose **OpenSurge →
+Installation Repair…** in the installed app, even when its main window is offline.
+
+- The tool tries to restore the user service automatically when the system service
+  is ready and the local port is free.
+- If the system service needs repair, choose **Authorize Repair…** and confirm in
+  macOS. You can cancel and retry later.
+- For disabled services, select **Enable & Repair…** and confirm the services
+  listed. This works before the app is installed, even if Login Items & Extensions
+  has no switch. Only the system service requires administrator approval.
+  Repair checks each result. If a service stays disabled, select **Open Settings**
+  to review background activity. If the switch is missing or the Mac is managed,
+  copy the report and contact your administrator.
+- If port 61767 is busy, quit the other app using it and check again. If you
+  cannot identify that app, ask for help before closing anything.
+- Select **Copy Report** to paste diagnostics into a GitHub issue, or use the
+  adjacent save button. Reports contain versions, service states and exit codes.
+  No configuration, network addresses or credentials are included. Nothing is uploaded.
+
+After a failed installation, close the installer window. Once the services are
+enabled, select **Reopen Package…** and choose the original OpenSurge for Mac
+`.pkg` to finish installation. You can also double-click the original package.
+Keep your configuration. If the repair window does not appear and your
+installed version has no repair menu, use the installer log below.
+
+### Check the installer log
+
+Open Installer's log from the Window menu and search for `OpenSurge`,
+`upgrade-check` and `upgrade-stop`. Keep any error lines and exit codes for
+`com.opensurge.helper` (system service) or `com.opensurge.control` (user service).
+If the log says `is disabled`, use **Enable & Repair…** as described above, or
+review background activity in **System Settings → General → Login Items & Extensions**.
+The installer never enables a disabled service without your consent.
+
+Redact usernames, network addresses and credentials before sharing. Keep the
+runtime records and recovery card.
+
 ## Manage from another LAN device
 
 LAN management is off by default. In a build that includes this feature, open
