@@ -1684,6 +1684,9 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	var source Source
 	var err error
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		// ParseMultipartForm limits memory, not the size of a disk-backed part.
+		// Allow bounded space for the envelope in addition to the file limit.
+		r.Body = http.MaxBytesReader(w, r.Body, maxSourceSize+(64<<10))
 		if err = r.ParseMultipartForm(maxSourceSize); err == nil {
 			file, header, fileErr := r.FormFile("file")
 			if fileErr != nil {

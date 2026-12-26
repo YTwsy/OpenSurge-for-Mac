@@ -114,17 +114,24 @@ export const api = {
   importFile: async (file: File) => {
     if (file.size > 10 * 1024 * 1024) throw new Error(t('文件不能超过 10 MiB。'))
     const data = new FormData()
-    data.set('file', file)
     data.set('name', file.name)
     data.set('kind', 'mihomo_profile')
     if (isDesktop()) {
-      // A file-backed FormData stream can arrive empty over Wails' custom
-      // URL scheme. Materialize the bytes and matching boundary together.
+      // Detach the disk-backed File before WebKit serializes the form. The
+      // Wails scheme must receive bytes and the matching multipart boundary.
+      const bytes = await file.arrayBuffer()
+      if (bytes.byteLength !== file.size) throw new Error(t('文件读取不完整，请重新选择 YAML 文件。'))
+      data.set('file', new Blob([bytes], { type: file.type }), file.name)
       const encoded = new Response(data)
-      return request<Source>('/api/v1/sources', {
-        method: 'POST', headers: { 'Content-Type': encoded.headers.get('Content-Type')! }, body: await encoded.arrayBuffer(),
-      })
+      const body = await encoded.arrayBuffer()
+      // Retain the serializer until WebKit has finished reading its Blob.
+      const contentType = encoded.headers.get('Content-Type')
+      if (!contentType || !/^multipart\/form-data;\s*boundary=(?:"[^"]+"|[^\s;"]+)$/i.test(contentType) || body.byteLength <= file.size) {
+        throw new Error(t('无法生成完整的上传请求，请重新选择 YAML 文件。'))
+      }
+      return request<Source>('/api/v1/sources', { method: 'POST', headers: { 'Content-Type': contentType }, body })
     }
+    data.set('file', file)
     return request<Source>('/api/v1/sources', { method: 'POST', body: data })
   },
   refreshSource: (id: string) => request<Source>(`/api/v1/sources/${id}/refresh`, { method: 'POST' }),
