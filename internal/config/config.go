@@ -173,12 +173,13 @@ type LocalSystemProxyConfig struct {
 }
 
 // LocalSystemDNS coordinates the upstream macOS service only while automatic
-// TUN routing is active. Resolvers/Domains are a transient pre-takeover snapshot
-// used to retain private DNS; they are never serialized as desired config.
+// TUN routing is active. SnapshotCaptured distinguishes a completed capture
+// with no usable resolvers from a preview. Only Enabled is persisted in desired config.
 type LocalSystemDNSConfig struct {
-	Enabled   bool
-	Resolvers []string
-	Domains   []string
+	Enabled          bool
+	SnapshotCaptured bool
+	Resolvers        []string
+	Domains          []string
 }
 
 const LocalSystemDNSServer = "114.114.114.114"

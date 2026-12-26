@@ -31,6 +31,16 @@ describe('Control API requests', () => {
     expect(controlEventsURL()).toBe('/api/v1/events?desktop_session=local-capability')
   })
 
+  it('pins a named DNS preview to a library version and keeps regular previews unchanged', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetcher)
+    const doc = { schema_version: 1, enabled: true, yaml: 'dns: {}' }
+    await api.previewCustomDNS(doc, { id: 'source/id', digest: 'version' })
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/custom-dns/preview?source_id=source%2Fid&source_digest=version', expect.objectContaining({ method: 'POST', body: JSON.stringify(doc) }))
+    await api.previewCustomDNS(doc)
+    expect(fetcher).toHaveBeenLastCalledWith('/api/v1/custom-dns/preview', expect.objectContaining({ body: JSON.stringify(doc) }))
+  })
+
   it('deletes only the requested source with the current configuration revision', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ deleted: 'source/id' }) }))
     vi.stubGlobal('fetch', fetcher)

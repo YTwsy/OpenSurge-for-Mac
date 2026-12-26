@@ -7,8 +7,9 @@ import type { OperationNotification } from '../components/OperationNotifications
 import { TailscaleCard } from '../components/TailscaleCard'
 import { ProfileOverlayPanel } from '../components/ProfileOverlayPanel'
 import { CustomDNSCard } from '../components/CustomDNSCard'
-import type { CustomDNSDraft, Overview, ProfileOverlay, Source } from '../types'
+import type { CustomDNSDraft, DNSPreviewSource, Overview, ProfileOverlay, Source } from '../types'
 import { t } from '../i18n'
+import { systemDNSSummary } from '../systemDNS'
 
 type SourceAction =
   | { kind: 'import-url' | 'import-file' | 'apply'; sourceID?: string }
@@ -32,6 +33,20 @@ export function SourcesPage({ overview, onChanged, onNotify, onOpenNetwork, onDi
   const deleteDialog = useRef<HTMLDialogElement>(null)
   const [fileDragActive, setFileDragActive] = useState(false)
   const fileDragDepth = useRef(0)
+  const [customDNSFocus, setCustomDNSFocus] = useState(0)
+  const [dnsTarget, setDNSTarget] = useState<DNSPreviewSource>()
+  const openCustomDNS = ({ id, name, digest }: Source) => {
+    setDNSTarget({ id, name, digest })
+    window.history.replaceState({}, '', '/sources#custom-dns')
+    setCustomDNSFocus(count => count + 1)
+  }
+  const returnToSource = () => {
+    const card = document.getElementById('source-' + dnsTarget?.id)
+    setDNSTarget(undefined)
+    window.history.replaceState({}, '', '/sources')
+    card?.scrollIntoView?.({ block: 'center' })
+    card?.focus({ preventScroll: true })
+  }
   const running = overview?.status.gateway === 'running'
   const busy = activeAction !== null
   const overlayNeedsApply = Boolean(overlay && !overlay.desired)
@@ -256,8 +271,8 @@ export function SourcesPage({ overview, onChanged, onNotify, onOpenNetwork, onDi
         const copyingPath = activeAction?.kind === 'copy-path' && activeAction.sourceID === source.id
         const revealing = activeAction?.kind === 'reveal' && activeAction.sourceID === source.id
         const exporting = activeAction?.kind === 'export' && activeAction.sourceID === source.id
-        return <article className="source-card" key={source.id}>
-          <div className="source-head"><div><small>{source.kind}</small><h3>{source.name}</h3></div><span className={sourceNeedsDrafts ? 'pill' : source.applied ? 'pill ok' : source.desired ? 'pill' : source.valid ? 'pill ok' : 'pill bad'}>{state}</span></div>
+        return <article className="source-card" key={source.id} id={'source-' + source.id} tabIndex={-1}>
+          <div className="source-head"><div><small>{source.kind}</small><h3>{source.name}</h3></div><span className={sourceNeedsDrafts ? 'pill' : source.applied ? 'pill ok' : source.desired ? 'pill' : source.valid && overlayCompatible ? 'pill ok' : 'pill bad'}>{state}</span></div>
           <p className="source-origin" title={origin}><span aria-hidden="true">⌁</span>{origin}</p>
           {!isLANBrowser() && source.snapshot_display_path && <div className="source-location">
             <span className="source-location-icon" aria-hidden="true">▤</span>
@@ -280,7 +295,7 @@ export function SourcesPage({ overview, onChanged, onNotify, onOpenNetwork, onDi
           </div>
 		  {changed && <div className="source-diff"><strong>{t('本次变化')}</strong><span>proxy +{diff?.proxies_added?.length ?? 0}/-{diff?.proxies_removed?.length ?? 0}</span><span>group +{diff?.groups_added?.length ?? 0}/-{diff?.groups_removed?.length ?? 0}</span><span>rules {(diff?.rule_count_delta ?? 0) >= 0 ? '+' : ''}{diff?.rule_count_delta ?? 0}</span></div>}
 		  <div className={`source-validation ${source.valid ? 'valid' : 'invalid'}`}><span aria-hidden="true">{source.valid ? '✓' : '!'}</span><div><strong>{t(source.valid ? '结构校验通过' : '结构校验失败')}</strong><small>{source.validation || t(source.valid ? '可以进入完整候选配置校验' : '请修正来源后重新导入')}</small></div></div>
-		  <div className={`source-validation ${overlayCompatible ? 'valid overlay' : 'invalid overlay'}`}><span aria-hidden="true">{overlayCompatible ? '✓' : '!'}</span><div><strong>{t(overlayCompatible ? '附加配置兼容' : '附加配置冲突')}</strong><small>{source.overlay_validation || t(overlayCompatible ? '当前来源可与附加配置组合' : '等待附加配置检查')}</small></div></div>
+		  <div className={`source-validation ${overlayCompatible ? 'valid overlay' : 'invalid overlay'}`}><span aria-hidden="true">{overlayCompatible ? '✓' : '!'}</span><div><strong>{t(overlayCompatible ? '附加配置兼容' : '附加配置冲突')}</strong><small>{source.overlay_validation || t(overlayCompatible ? '当前来源可与附加配置组合' : '等待附加配置检查')}</small>{overlayCompatible && source.system_dns_adaptations && source.system_dns_adaptations.length > 0 && <small className="source-dns-note">{systemDNSSummary(source.system_dns_adaptations)}</small>}{!overlayCompatible && source.overlay_validation?.includes('local_system_dns') && <button type="button" className="text-button source-jump-link" onClick={() => openCustomDNS(source)}>{t('前往自定义 DNS 处理')}</button>}</div></div>
 		  {versions.length > 0 && <small className="source-history">{t('历史：')}{versions.slice(-3).map(version => `${version.digest.slice(0, 8)}${version.applied ? ` (${t('运行')})` : version.desired ? ` (${t('待应用')})` : ''}`).join(' · ')}</small>}
 		  <div className="source-actions">
 			<button className="danger" type="button" disabled={busy || inUse || !revision} aria-label={t('删除来源 {{name}}', { name: source.name })} onClick={() => { setPending(null); setPendingDelete(source); setDeleteError('') }}>{t('删除来源')}</button>
@@ -293,14 +308,18 @@ export function SourcesPage({ overview, onChanged, onNotify, onOpenNetwork, onDi
       })}</div> : <Empty text={t('尚未导入任何来源')} />}
     </section>
     <ProfileOverlayPanel onNotify={onNotify} overlay={overlay} sources={sources} onSaved={async saved => { setOverlay(saved); await refreshSourceList() }} />
-    <CustomDNSCard onNotify={onNotify} saved={customDNS} onSaved={dnsSaved} running={running} navigationRequest={navigationRequest} loadError={dnsLoadError}
+    <CustomDNSCard onNotify={onNotify} saved={customDNS} onSaved={dnsSaved} running={running} navigationRequest={navigationRequest + customDNSFocus} loadError={dnsLoadError}
+      previewSource={dnsTarget} onReturnToSource={returnToSource}
+      previewSourceStale={Boolean(dnsTarget && !sources.some(source => source.id === dnsTarget.id && source.digest === dnsTarget.digest))}
       onDirtyChange={setDNSDirty} applying={busy || Boolean(pending)}
       onOpenNetwork={() => onOpenNetwork('control')} onCheckNetwork={() => onOpenNetwork('none')}
       applyDisabled={Boolean(dnsLoadError) || !revision || !currentSource?.valid || currentSource.overlay_compatible === false}
       onApply={currentSource && (dnsNeedsApply || (customDNS?.document.enabled && running && currentSource.desired && !currentSource.applied)) ? () => openApply(currentSource) : undefined} />
     {pending && <dialog className="reload-dialog" open aria-modal="true" aria-labelledby="source-apply-title">
 	  <h2 id="source-apply-title">{t(running ? customDNS?.document.enabled || dnsNeedsApply ? '应用来源、附加配置与自定义 DNS 并重载网关？' : overlay?.document.enabled ? '应用来源与附加配置并重载网关？' : '应用订阅并重载网关？' : '设为下次启动版本？')}</h2>
-	  {(customDNS?.document.enabled || dnsNeedsApply) && <p>{t('本次会组合所选来源、已保存的全局附加配置和自定义 DNS 草稿；校验失败时保留现有配置。')}</p>}
+	  <p>{t('本次选择的来源为「{{name}}」。', { name: pending.name })}</p>
+          {customDNS?.document.enabled && customDNS.document.mode === 'replace' && <p className="notice warn">{t('完全替代对所有订阅生效，切换或刷新订阅后仍将使用自定义 DNS。')}</p>}
+          {(customDNS?.document.enabled || dnsNeedsApply) && <p>{t('本次会组合所选来源、已保存的全局附加配置和自定义 DNS 草稿；校验失败时保留现有配置。')}</p>}
 	  <p>{t(running ? overlay?.document.enabled ? 'OpenSurge 会组合订阅、全局附加配置和网关规则，验证完整候选配置后再短暂重启 DHCP/DNS、mihomo、PF 与 IPv4 forwarding。只有重载成功后才会标记为运行版本。' : 'OpenSurge 会验证完整候选配置后再短暂重启 DHCP/DNS、mihomo、PF 与 IPv4 forwarding。只有重载成功后才会标记为运行版本。' : overlay?.document.enabled ? '当前网关未运行。来源与全局附加配置的组合结果会保存为 desired 配置，并在下次启动成功后成为运行版本。' : '当前网关未运行。来源会保存为 desired 配置，并在下次启动成功后成为运行版本。')}</p>
 	  {running && <ul><li>{t('当前连接会中断并重新建立。')}</li><li>{t('验证失败不会停止现有网关。')}</li><li>{t('重载失败会恢复旧配置，并尽力恢复原网关。')}</li></ul>}
 	  <div className="dialog-actions"><button type="button" disabled={busy} onClick={() => setPending(null)}>{t('取消')}</button><button className="primary" type="button" autoFocus disabled={busy || dnsDirty || Boolean(dnsLoadError)} onClick={() => void apply()}><ActionLabel active={activeAction?.kind === 'apply'} idle={running ? '确认应用并重载' : '确认设为下次启动版本'} pending="正在验证并应用…" /></button></div>

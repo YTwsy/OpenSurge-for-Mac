@@ -389,3 +389,32 @@ func TestMacTUNIPv6RestartUsesAppliedPreference(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemDNSCaptureMarkerForStartAndRestart(t *testing.T) {
+	m, _, engine, _ := dnsLifecycleFixture(t)
+	var snapshots []bool
+	m.deps.newMihomo = func(cfg config.Config, _ runtime.Paths) mihomoService {
+		snapshots = append(snapshots, cfg.LocalSystemDNS.SnapshotCaptured)
+		return engine
+	}
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) < 2 || snapshots[0] || !snapshots[len(snapshots)-1] {
+		t.Fatalf("capture boundary: %v", snapshots)
+	}
+	snapshots = nil
+	if err := m.RestartMihomo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) == 0 || !snapshots[0] {
+		t.Fatalf("lost capture marker on restart: %v", snapshots)
+	}
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	empty := appliedConfigFromState(m.cfg, runtime.State{LocalSystemDNS: &runtime.SystemDNSSnapshot{}})
+	if !empty.LocalSystemDNS.SnapshotCaptured || m.cfg.LocalSystemDNS.SnapshotCaptured {
+		t.Fatal("empty snapshot mistaken for a preview or persisted to desired config")
+	}
+}

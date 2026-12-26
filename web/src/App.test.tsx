@@ -2146,6 +2146,33 @@ describe('OpenSurge app shell', () => {
     expect(api.gateway).not.toHaveBeenCalled()
   })
 
+  it('keeps the conflicting subscription as a preview target without applying another source', async () => {
+    const target = { ...sourceForDNS(), id: 'other', name: 'Other', digest: 'other-digest', applied: false, desired: false, overlay_compatible: false, overlay_validation: 'local_system_dns cannot use system' }
+    const active = { ...sourceForDNS(), system_dns_adaptations: [{ field: 'dns.fallback[0]', action: 'removed_fallback' as const, original: 'system' }] }
+    vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [active, target] })
+    vi.mocked(api.customDNS).mockResolvedValue(dnsForApp({ desired: false }))
+    vi.mocked(api.previewCustomDNS).mockResolvedValue({
+      changes: [], managed_changes: [], warnings: [], blockers: [], dns_references: [],
+      final_yaml: 'nameserver: [9.9.9.9]', base_yaml: '', overlay_yaml: '', custom_yaml: '', mac_ready: true, downstream_ready: true,
+    })
+    window.history.replaceState({}, '', '/sources')
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '前往自定义 DNS 处理' }))
+    expect(screen.getByText(/已移除仅含系统解析器的 fallback/)).toBeTruthy()
+    expect(screen.getByText('正在预览「Other」的 DNS')).toBeTruthy()
+    expect(screen.queryByText('校验并保存到下次启动')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '完全替代订阅 DNS' }))
+    expect(screen.getByRole('note').textContent).toContain('对所有订阅生效')
+    await userEvent.click(screen.getByRole('button', { name: '预览' }))
+    await screen.findByText('最终 DNS 配置 · Other')
+    expect(api.previewCustomDNS).toHaveBeenCalledWith(expect.objectContaining({ mode: 'replace' }), { id: target.id, name: target.name, digest: target.digest })
+    await userEvent.click(screen.getByRole('button', { name: '返回来源列表' }))
+    expect(document.activeElement?.id).toBe('source-other')
+    expect(screen.queryByText('最终 DNS 配置 · Other')).toBeNull()
+    expect(api.applySource).not.toHaveBeenCalled()
+    expect(api.saveCustomDNS).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('reapplies an active source for pending DNS enabled=%s and refreshes both states', async enabled => {
     const source = sourceForDNS()
     let dns = dnsForApp({ desired: false, document: { schema_version: 1, enabled, yaml: 'hosts: {}\ndns: {}\n' } })

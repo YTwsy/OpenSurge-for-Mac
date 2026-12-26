@@ -17,12 +17,25 @@ import (
 const MaxCustomDNSSize = 2 << 20
 const customDNSMetadataKey = "x-opensurge-custom-dns"
 
+const (
+	CustomDNSModeMerge   = "merge"
+	CustomDNSModeReplace = "replace"
+)
+
 // CustomDNSDocument is a single optional draft. Only YAML is portable; the
 // envelope belongs to the control plane and travels in immutable candidates.
 type CustomDNSDocument struct {
 	SchemaVersion int    `json:"schema_version" yaml:"schema-version"`
 	Enabled       bool   `json:"enabled" yaml:"enabled"`
+	Mode          string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	YAML          string `json:"yaml" yaml:"yaml"`
+}
+
+func EffectiveCustomDNSMode(document CustomDNSDocument) string {
+	if strings.ToLower(strings.TrimSpace(document.Mode)) == CustomDNSModeReplace {
+		return CustomDNSModeReplace
+	}
+	return CustomDNSModeMerge
 }
 
 type CustomDNSChange struct {
@@ -43,12 +56,38 @@ func DefaultCustomDNSDocument() CustomDNSDocument {
 }
 
 func NormalizeCustomDNS(document CustomDNSDocument) (CustomDNSDocument, error) {
+	return normalizeCustomDNS(document, false)
+}
+
+// ReadCustomDNSDraft accepts v0.3.5 merge drafts with an empty nameserver
+// so the editor can load their real revision and replace or disable them.
+// Enabled candidates always go through NormalizeCustomDNS before composition.
+func ReadCustomDNSDraft(document CustomDNSDocument) (CustomDNSDocument, error) {
+	return normalizeCustomDNS(document, true)
+}
+
+func normalizeCustomDNS(document CustomDNSDocument, stored bool) (CustomDNSDocument, error) {
 	if document.SchemaVersion != 1 {
 		return document, fmt.Errorf("unsupported custom DNS schema version %d", document.SchemaVersion)
+	}
+	// Keep merge canonicalized as empty so existing v0.3.5 custom-dns.json files
+	// and candidate metadata keep identical digests across upgrades.
+	switch strings.ToLower(strings.TrimSpace(document.Mode)) {
+	case "", CustomDNSModeMerge:
+		document.Mode = ""
+	case CustomDNSModeReplace:
+		document.Mode = CustomDNSModeReplace
+	default:
+		return document, fmt.Errorf("unsupported custom DNS mode %q", document.Mode)
 	}
 	root, err := parseCustomDNS([]byte(document.YAML))
 	if err != nil {
 		return document, err
+	}
+	if document.Mode == CustomDNSModeReplace || (document.Enabled && !stored) {
+		if ns := customValue(customValue(root, "dns"), "nameserver"); ns != nil && len(ns.Content) == 0 {
+			return document, customError(ns, "dns.nameserver", "must contain at least one resolver")
+		}
 	}
 	document.YAML, err = encodeYAMLNode(root)
 	if len(document.YAML) > MaxCustomDNSSize {
@@ -390,7 +429,7 @@ func validateCustomFilterRule(value string) error {
 // ImportCustomDNS replaces only sections present in an import. It never saves
 // anything; callers display the replacement and explicitly accept it first.
 func ImportCustomDNS(current CustomDNSDocument, format string, data []byte) (CustomDNSDocument, []string, error) {
-	current, err := NormalizeCustomDNS(current)
+	current, err := ReadCustomDNSDraft(current)
 	if err != nil {
 		return current, nil, err
 	}
@@ -543,7 +582,72 @@ func ComposeCustomDNS(source []byte, document CustomDNSDocument) (CustomDNSCompo
 		}
 	}
 	patchDNS := customValue(patch, "dns")
-	if patchDNS != nil {
+	replaceMode := EffectiveCustomDNSMode(document) == CustomDNSModeReplace
+	usedDefaultNameserver := false
+	if replaceMode {
+		inheritedDNS := dns
+		dns = mappingNode()
+		result.Warnings = append(result.Warnings, "replace mode ignores inherited dns settings from the subscription and global profile overlay")
+		if patchDNS != nil {
+			next := "blacklist"
+			if n := customValue(patchDNS, "fake-ip-filter-mode"); n != nil {
+				next = n.Value
+			}
+			if filter := customValue(patchDNS, "fake-ip-filter"); filter != nil {
+				deduped := sequenceNode()
+				seen := map[string]bool{}
+				for i, n := range filter.Content {
+					if next == "rule" {
+						if e := validateCustomFilterRule(n.Value); e != nil {
+							return result, customError(n, "dns.fake-ip-filter", e.Error())
+						}
+						if strings.HasPrefix(n.Value, "MATCH,") && i != len(filter.Content)-1 {
+							return result, customError(n, "dns.fake-ip-filter", "MATCH must be the last custom rule")
+						}
+					} else {
+						v, e := normalizeCustomDomain(n.Value, true)
+						if e != nil {
+							return result, customError(n, "dns.fake-ip-filter", e.Error())
+						}
+						n.Value = v
+					}
+					if !seen[n.Value] {
+						deduped.Content = append(deduped.Content, n)
+						seen[n.Value] = true
+					}
+				}
+				setCustomNode(patchDNS, "fake-ip-filter", deduped)
+			}
+			for i := 0; i < len(patchDNS.Content); i += 2 {
+				key, v := patchDNS.Content[i].Value, patchDNS.Content[i+1]
+				before := customValue(inheritedDNS, key)
+				setCustomNode(dns, key, v)
+				record("dns."+key, before, v)
+			}
+		}
+		for i := 0; i < len(inheritedDNS.Content); i += 2 {
+			key := inheritedDNS.Content[i].Value
+			if customValue(dns, key) == nil {
+				record("dns."+key, inheritedDNS.Content[i+1], nil)
+			}
+		}
+		if customValue(dns, "nameserver") == nil {
+			defaults, e := decodeSingleYAMLMapping([]byte(defaultDNSResolverFieldsYAML))
+			if e != nil {
+				return result, e
+			}
+			defaultNS := defaults.Content[1]
+			setCustomNode(dns, "nameserver", defaultNS)
+			usedDefaultNameserver = true
+			result.Changes = append(result.Changes, CustomDNSChange{
+				Field:  "dns.nameserver",
+				Before: customText(customValue(inheritedDNS, "nameserver")),
+				After:  customText(defaultNS),
+				Source: "managed",
+			})
+			result.Warnings = append(result.Warnings, "custom DNS replace mode does not specify dns.nameserver; OpenSurge default upstreams (1.1.1.1, 8.8.8.8) will be used")
+		}
+	} else if patchDNS != nil {
 		mode := "blacklist"
 		if n := customValue(dns, "fake-ip-filter-mode"); n != nil {
 			mode = n.Value
@@ -673,8 +777,23 @@ func ComposeCustomDNS(source []byte, document CustomDNSDocument) (CustomDNSCompo
 	if err = validateCustomAliasChains(base.sections["hosts"], hosts, config.Config{}); err != nil {
 		return result, err
 	}
+	if replaceMode && base.dnsSource != nil {
+		// A replacement cannot reference an inherited DNS listener by accident.
+		base.dnsSource.Enabled, base.dnsSource.Listen = false, ""
+		base.dnsSource.Origins = map[string]dnsReferenceOrigin{}
+		base.dnsSource.Services = nil
+	}
 	if err = refreshDNSOrigins(base.dnsSource, dns, "custom-dns", CustomDNSDigest(document)); err != nil {
 		return result, err
+	}
+	if usedDefaultNameserver && base.dnsSource != nil {
+		for field, origin := range base.dnsSource.Origins {
+			if strings.HasPrefix(field, "dns.nameserver[") || field == "dns.nameserver" {
+				origin.Source = "managed"
+				origin.Digest = ""
+				base.dnsSource.Origins[field] = origin
+			}
+		}
 	}
 	payload, err := renderComposedProfileSource(&base, dns)
 	if err != nil {
@@ -903,12 +1022,11 @@ func customDomainRank(pattern, name string) string {
 	return string(rank)
 }
 
-func CustomDNSCounts(doc CustomDNSDocument) (int, int) {
+func CustomDNSDraftSummary(doc CustomDNSDocument) (hosts, policies int, emptyNameserver bool) {
 	root, err := parseCustomDNS([]byte(doc.YAML))
 	if err != nil {
-		return 0, 0
+		return 0, 0, false
 	}
-	hosts, policies := 0, 0
 	if n := customValue(root, "hosts"); n != nil {
 		hosts = len(n.Content) / 2
 	}
@@ -918,7 +1036,8 @@ func CustomDNSCounts(doc CustomDNSDocument) (int, int) {
 			policies += len(n.Content) / 2
 		}
 	}
-	return hosts, policies
+	ns := customValue(dns, "nameserver")
+	return hosts, policies, ns != nil && len(ns.Content) == 0
 }
 
 // Preview/export never exposes proxy credentials or control-plane metadata.
@@ -945,14 +1064,21 @@ func CustomDNSSectionChanges(before, after []byte, source string) []CustomDNSCha
 	}
 	for _, section := range []string{"hosts", "dns"} {
 		old, next := customValue(a, section), customValue(b, section)
-		if next == nil {
-			continue
+		if next != nil {
+			for i := 0; i < len(next.Content); i += 2 {
+				key := next.Content[i].Value
+				x, y := customText(customValue(old, key)), customText(next.Content[i+1])
+				if x != y {
+					changes = append(changes, CustomDNSChange{Field: section + "." + key, Before: x, After: y, Source: source})
+				}
+			}
 		}
-		for i := 0; i < len(next.Content); i += 2 {
-			key := next.Content[i].Value
-			x, y := customText(customValue(old, key)), customText(next.Content[i+1])
-			if x != y {
-				changes = append(changes, CustomDNSChange{Field: section + "." + key, Before: x, After: y, Source: source})
+		if old != nil {
+			for i := 0; i < len(old.Content); i += 2 {
+				key := old.Content[i].Value
+				if customValue(next, key) == nil {
+					changes = append(changes, CustomDNSChange{Field: section + "." + key, Before: customText(old.Content[i+1]), After: "", Source: source})
+				}
 			}
 		}
 	}

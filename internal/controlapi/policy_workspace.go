@@ -27,6 +27,7 @@ type PolicyWorkspaceRequest struct {
 }
 
 type PolicyWorkspaceInput struct {
+	PreviewSourceDigest  string                    `json:"preview_source_digest,omitempty"`
 	Request              PolicyWorkspaceRequest    `json:"request"`
 	Revision             string                    `json:"revision"`
 	ExpectedGatewayState string                    `json:"expected_gateway_state"`
@@ -266,6 +267,9 @@ func policyWorkspaceProfilePath(configPath, digest string) string {
 }
 
 func workspaceCandidate(configPath string, cfg config.Config, input PolicyWorkspaceInput) (config.Config, *policyWorkspaceBase, error) {
+	if input.PreviewSourceDigest != "" {
+		return cfg, nil, fmt.Errorf("a preview source cannot be applied")
+	}
 	return materializeWorkspaceCandidate(configPath, cfg, input, nil)
 }
 

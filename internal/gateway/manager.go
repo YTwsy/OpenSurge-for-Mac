@@ -226,6 +226,7 @@ func appliedConfigFromState(cfg config.Config, state runtime.State) config.Confi
 	cfg.DNS.IPv6 = state.DNSIPv6
 	cfg.Transparent.MacTUNIPv6 = state.MacTUNIPv6
 	if state.LocalSystemDNS != nil {
+		cfg.LocalSystemDNS.SnapshotCaptured = true
 		cfg.LocalSystemDNS.Resolvers = state.LocalSystemDNS.Resolvers
 		cfg.LocalSystemDNS.Domains = state.LocalSystemDNS.Domains
 	}
@@ -406,6 +407,7 @@ func (m Manager) startWithCommit(ctx context.Context, commit func() error) error
 			return fmt.Errorf("prepare Mac system DNS: %w", err)
 		}
 		systemDNSSnapshot = &snapshot
+		m.cfg.LocalSystemDNS.SnapshotCaptured = true
 		m.cfg.LocalSystemDNS.Resolvers = snapshot.Resolvers
 		m.cfg.LocalSystemDNS.Domains = snapshot.Domains
 		mihomoManager = deps.newMihomo(m.cfg, m.paths)

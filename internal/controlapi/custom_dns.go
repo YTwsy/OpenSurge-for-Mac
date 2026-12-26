@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"open-mihomo-gateway/internal/config"
@@ -18,27 +19,29 @@ import (
 var errCustomDNSRevision = errors.New("custom DNS changed while it was being edited; reload before saving")
 
 type CustomDNSResponse struct {
-	SchemaVersion int                      `json:"schema_version"`
-	Revision      string                   `json:"revision"`
-	Document      mihomo.CustomDNSDocument `json:"document"`
-	Desired       bool                     `json:"desired"`
-	Applied       bool                     `json:"applied"`
-	Hosts         int                      `json:"hosts"`
-	Policies      int                      `json:"policies"`
+	SchemaVersion   int                      `json:"schema_version"`
+	Revision        string                   `json:"revision"`
+	Document        mihomo.CustomDNSDocument `json:"document"`
+	Desired         bool                     `json:"desired"`
+	Applied         bool                     `json:"applied"`
+	Hosts           int                      `json:"hosts"`
+	Policies        int                      `json:"policies"`
+	EmptyNameserver bool                     `json:"empty_nameserver,omitempty"`
 }
 
 type CustomDNSPreview struct {
-	Changes         []mihomo.CustomDNSChange `json:"changes"`
-	Warnings        []string                 `json:"warnings"`
-	Blockers        []string                 `json:"blockers"`
-	FinalYAML       string                   `json:"final_yaml"`
-	BaseYAML        string                   `json:"base_yaml"`
-	OverlayYAML     string                   `json:"overlay_yaml"`
-	CustomYAML      string                   `json:"custom_yaml"`
-	ManagedChanges  []mihomo.CustomDNSChange `json:"managed_changes"`
-	MacReady        bool                     `json:"mac_ready"`
-	DownstreamReady bool                     `json:"downstream_ready"`
-	DNSReferences   []mihomo.DNSReference    `json:"dns_references"`
+	Changes              []mihomo.CustomDNSChange     `json:"changes"`
+	Warnings             []string                     `json:"warnings"`
+	Blockers             []string                     `json:"blockers"`
+	FinalYAML            string                       `json:"final_yaml"`
+	BaseYAML             string                       `json:"base_yaml"`
+	OverlayYAML          string                       `json:"overlay_yaml"`
+	CustomYAML           string                       `json:"custom_yaml"`
+	ManagedChanges       []mihomo.CustomDNSChange     `json:"managed_changes"`
+	MacReady             bool                         `json:"mac_ready"`
+	DownstreamReady      bool                         `json:"downstream_ready"`
+	DNSReferences        []mihomo.DNSReference        `json:"dns_references"`
+	SystemDNSAdaptations []mihomo.SystemDNSAdaptation `json:"system_dns_adaptations,omitempty"`
 }
 
 type CustomDNSPreviewRunner interface {
@@ -72,7 +75,7 @@ func (s *Store) customDNSLocked() (mihomo.CustomDNSDocument, string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return doc, "", err
 	}
-	doc, err = mihomo.NormalizeCustomDNS(doc)
+	doc, err = mihomo.ReadCustomDNSDraft(doc)
 	if err != nil {
 		return doc, "", err
 	}
@@ -112,8 +115,8 @@ func (s *Server) customDNSResponse() (CustomDNSResponse, error) {
 	if err != nil {
 		return CustomDNSResponse{}, err
 	}
-	hosts, policies := mihomo.CustomDNSCounts(doc)
-	response := CustomDNSResponse{SchemaVersion: SchemaVersion, Revision: revision, Document: doc, Hosts: hosts, Policies: policies}
+	hosts, policies, empty := mihomo.CustomDNSDraftSummary(doc)
+	response := CustomDNSResponse{SchemaVersion: SchemaVersion, Revision: revision, Document: doc, Hosts: hosts, Policies: policies, EmptyNameserver: empty}
 	cfg, err := config.LoadRuntime(s.configPath)
 	if err == nil {
 		response.Desired = cfg.Mihomo.ProfileCustomDNSDigest == mihomo.CustomDNSDigest(doc)
@@ -191,7 +194,8 @@ func (s *Server) handleCustomDNSPreview(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnprocessableEntity, "custom_dns_invalid", err.Error())
 		return
 	}
-	input, err := s.policyWorkspaceDraftInput(PolicyWorkspaceRequest{Action: "read"}, true)
+	query := r.URL.Query()
+	input, err := s.customDNSPreviewInput(query.Get("source_id"), query.Get("source_digest"))
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "custom_dns_preview_failed", err.Error())
 		return
@@ -203,6 +207,27 @@ func (s *Server) handleCustomDNSPreview(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)
+}
+
+// A conflict shortcut must preview the exact library snapshot that the user
+// picked, even if another subscription is active. The browser supplies no path.
+func (s *Server) customDNSPreviewInput(id, digest string) (PolicyWorkspaceInput, error) {
+	request := PolicyWorkspaceRequest{Action: "read"}
+	if id == "" && digest == "" {
+		return s.policyWorkspaceDraftInput(request, true)
+	}
+	input := PolicyWorkspaceInput{Request: request, Revision: fileDigest(s.configPath)}
+	source, err := s.sourceByID(id)
+	if err != nil || !source.Valid || source.Kind != "mihomo_profile" || source.Digest != digest {
+		return input, fmt.Errorf("preview source is unavailable or changed; refresh the source list")
+	}
+	input.Source, _, err = readValidatedSourceSnapshot(s.store.Dir(), source)
+	if err != nil {
+		return input, err
+	}
+	input.PreviewSourceDigest = source.Digest
+	input.Overlay, _, _, err = s.loadProfileOverlay()
+	return input, err
 }
 
 // The Helper owns composition because its recovery metadata is root-only. It
@@ -242,10 +267,28 @@ func previewCustomDNS(ctx context.Context, configPath string, input PolicyWorksp
 
 func composeCustomDNSPreview(cfg config.Config, input PolicyWorkspaceInput, temporary string) CustomDNSPreview {
 	doc := *input.CustomDNS
-	preview := CustomDNSPreview{Changes: []mihomo.CustomDNSChange{}, Warnings: []string{}, Blockers: []string{}, ManagedChanges: []mihomo.CustomDNSChange{}, DNSReferences: []mihomo.DNSReference{}, CustomYAML: doc.YAML}
+	preview := CustomDNSPreview{Changes: []mihomo.CustomDNSChange{}, Warnings: []string{}, Blockers: []string{}, ManagedChanges: []mihomo.CustomDNSChange{}, DNSReferences: []mihomo.DNSReference{}, SystemDNSAdaptations: []mihomo.SystemDNSAdaptation{}, CustomYAML: doc.YAML}
 	preview.MacReady = cfg.ManageSystemDNS()
 	preview.DownstreamReady = strings.TrimSpace(cfg.DNS.Upstream) == "" || cfg.DNS.Upstream == config.MihomoDNSUpstream
 	preview.OverlayYAML = mihomo.CustomDNSProfileSection(input.Overlay)
+	if input.PreviewSourceDigest != "" {
+		if len(input.Source) == 0 || len(input.Source) > maxSourceSize || mihomo.ProfileOverlayDigest(input.Source) != input.PreviewSourceDigest {
+			preview.Blockers = append(preview.Blockers, "preview source digest mismatch")
+			return preview
+		}
+		// Render an isolated imported base. Never fall back to the active
+		// profile or reuse its overlay metadata for this preview.
+		cfg.Mihomo.ProfileMode = config.MihomoProfileModeImported
+		cfg.Mihomo.Profile = filepath.Join(temporary, "preview-source.yaml")
+		cfg.Mihomo.ProfileSourceDigest = input.PreviewSourceDigest
+		cfg.Mihomo.ProfileCustomDNSDigest, cfg.Mihomo.ProfileOverlayDigest = "", ""
+		cfg.UpstreamProxy.Enabled = false
+		if err := os.WriteFile(cfg.Mihomo.Profile, input.Source, 0o600); err != nil {
+			preview.Blockers = append(preview.Blockers, err.Error())
+			return preview
+		}
+		preview.BaseYAML = mihomo.CustomDNSProfileSection(input.Source)
+	}
 	composition := mihomo.CustomDNSComposition{}
 	candidate, base, err := materializeWorkspaceCandidate(filepath.Join(temporary, "config.yaml"), cfg, input, &composition)
 	if err != nil {
@@ -286,7 +329,7 @@ func composeCustomDNSPreview(cfg config.Config, input PolicyWorkspaceInput, temp
 	// visible and is explicitly blocked rather than presented as final/applied.
 	final, err := mihomo.RenderConfig(candidate)
 	if err != nil {
-		if len(preview.Blockers) == 0 {
+		if !slices.Contains(preview.Blockers, err.Error()) {
 			preview.Blockers = append(preview.Blockers, err.Error())
 		}
 	} else {
@@ -299,8 +342,15 @@ func composeCustomDNSPreview(cfg config.Config, input PolicyWorkspaceInput, temp
 		if err != nil {
 			preview.Blockers = append(preview.Blockers, err.Error())
 		}
+		preview.SystemDNSAdaptations, err = mihomo.SystemDNSAdaptations(final)
+		if preview.SystemDNSAdaptations == nil {
+			preview.SystemDNSAdaptations = []mihomo.SystemDNSAdaptation{}
+		}
+		if err != nil {
+			preview.Blockers = append(preview.Blockers, err.Error())
+		}
 	}
-	if doc.Enabled && len(cfg.LocalSystemDNS.Resolvers) == 0 {
+	if doc.Enabled && !cfg.LocalSystemDNS.SnapshotCaptured && len(cfg.LocalSystemDNS.Resolvers) == 0 {
 		preview.Warnings = append(preview.Warnings, "system resolver snapshot is not yet available; startup may supplement private-domain policies from the captured system DNS")
 	}
 	if doc.Enabled {

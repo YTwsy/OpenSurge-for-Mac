@@ -239,6 +239,7 @@ export type Source = {
   effective_inventory?: SourceInventory
   overlay_compatible?: boolean
   overlay_validation?: string
+  system_dns_adaptations?: SystemDNSAdaptation[]
 }
 
 export type SourceInventory = {
@@ -263,7 +264,7 @@ export type ProfileOverlayDocument = {
   proxy_providers: ProfileOverlayMappingOps
   proxy_groups: ProfileOverlaySequenceOps & { patch: ProfileOverlayGroupPatch[] }
   rule_providers: ProfileOverlayMappingOps
-  dns: { merge: Record<string, unknown>; append: Record<string, unknown[]> }
+  dns: { merge: Record<string, unknown>; replace?: Record<string, unknown>; append: Record<string, unknown[]>; remove?: string[] }
 }
 export type ProfileOverlay = {
   schema_version: number
@@ -285,8 +286,17 @@ export type DNSReference = {
   service: 'self' | 'independent'
 }
 
+export type SystemDNSAdaptation = {
+  field: string
+  original: string
+  action: 'bound_captured' | 'deferred_to_start' | 'omitted' | 'removed_fallback' | 'temporary_bootstrap' | 'fallback_bootstrap' | 'kept_explicit' | 'unavailable' | 'engine_default'
+  effective?: string
+}
+
 export type ProfileOverlayPreview = {
   dns_references?: DNSReference[]
+  system_dns_adaptations?: SystemDNSAdaptation[]
+  blockers?: string[]
   schema_version: number
   source_id: string
   source_yaml: string
@@ -458,10 +468,12 @@ export type ConnectionObservation = DeviceTraffic & {
   connections: ObservedConnection[]
 }
 
-export type CustomDNSDocument = { schema_version: number; enabled: boolean; yaml: string }
-export type CustomDNSDraft = { schema_version: number; revision: string; document: CustomDNSDocument; desired: boolean; applied: boolean; hosts: number; policies: number }
+export type CustomDNSMode = 'merge' | 'replace'
+export type CustomDNSDocument = { schema_version: number; enabled: boolean; mode?: CustomDNSMode | ''; yaml: string }
+export type DNSPreviewSource = Pick<Source, 'id' | 'name' | 'digest'>
+export type CustomDNSDraft = { empty_nameserver?: boolean; schema_version: number; revision: string; document: CustomDNSDocument; desired: boolean; applied: boolean; hosts: number; policies: number }
 export type CustomDNSChange = { field: string; before: string; after: string; source: string }
 export type CustomDNSImport = { document: CustomDNSDocument; sections: string[] }
-export type CustomDNSPreview = { changes: CustomDNSChange[]; warnings: string[]; blockers: string[]; final_yaml: string; base_yaml: string; overlay_yaml: string; custom_yaml: string; managed_changes: CustomDNSChange[]; mac_ready: boolean; downstream_ready: boolean; dns_references: DNSReference[] }
+export type CustomDNSPreview = { changes: CustomDNSChange[]; warnings: string[]; blockers: string[]; final_yaml: string; base_yaml: string; overlay_yaml: string; custom_yaml: string; managed_changes: CustomDNSChange[]; mac_ready: boolean; downstream_ready: boolean; dns_references: DNSReference[]; system_dns_adaptations?: SystemDNSAdaptation[] }
 
 export type DeviceIdentityUpdate = { device_id: string; from_ipv4: string; from_mac: string; to_ipv4: string; to_mac: string }

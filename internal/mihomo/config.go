@@ -128,7 +128,7 @@ func RenderConfig(cfg config.Config) (string, error) {
 	if err := tmpl.Execute(&out, data); err != nil {
 		return "", err
 	}
-	if len(data.DNSReferences) > 0 {
+	if len(data.DNSReferences) > 0 || len(data.SystemDNSAdaptations) > 0 {
 		if hasSelfDNSReference(data.DNSReferences) {
 			root, err := decodeSingleYAMLMapping(out.Bytes())
 			if err != nil {
@@ -143,10 +143,18 @@ func RenderConfig(cfg config.Config) (string, error) {
 			}
 			setPreparedField(root, dnsProbeKey, probeName)
 			setPreparedField(root, dnsBindingsKey, data.DNSReferences)
+			if len(data.SystemDNSAdaptations) > 0 {
+				setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
+			}
 			return encodeYAMLNode(root)
 		}
 		root := mappingNode()
-		setPreparedField(root, dnsBindingsKey, data.DNSReferences)
+		if len(data.DNSReferences) > 0 {
+			setPreparedField(root, dnsBindingsKey, data.DNSReferences)
+		}
+		if len(data.SystemDNSAdaptations) > 0 {
+			setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
+		}
 		metadata, err := encodeYAMLNode(root)
 		if err != nil {
 			return "", err
@@ -181,6 +189,7 @@ type templateData struct {
 	IPv6DeviceUsers        string
 	DNSResolverFields      string
 	DNSReferences          []DNSReference
+	SystemDNSAdaptations   []SystemDNSAdaptation
 	PolicySections         string
 }
 
@@ -196,7 +205,6 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 	}
 	var imported *importedProfile
 	dnsResolverFields := defaultDNSResolverFieldsYAML
-	var dnsReferences []DNSReference
 	if cfg.Mihomo.ProfileMode == config.MihomoProfileModeImported {
 		if cfg.Mihomo.ProfileCustomDNSDigest != "" {
 			data, err := os.ReadFile(cfg.Mihomo.Profile)
@@ -227,17 +235,12 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 	if err := resolveDevicePolicy(&cfg, imported); err != nil {
 		return templateData{}, err
 	}
-	dnsResolverFields, err = coordinateDNSResolvers(cfg, dnsResolverFields)
-	if err != nil {
-		return templateData{}, err
-	}
+	var dnsSource *dnsSourceMetadata
 	if imported != nil {
-		dnsResolverFields, dnsReferences, err = bindDNSReferences(dnsResolverFields, imported.dnsSource)
-		if err != nil {
-			return templateData{}, err
-		}
+		dnsSource = imported.dnsSource
 	}
-	if err := validateCustomDNSForwardingLoops(cfg, dnsResolverFields); err != nil {
+	dnsResolverFields, dnsReferences, systemDNSAdaptations, err := resolveProfileDNS(cfg, dnsResolverFields, dnsSource)
+	if err != nil {
 		return templateData{}, err
 	}
 
@@ -276,6 +279,7 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 		IPv6DeviceUsers:        renderIPv6DeviceUsers(cfg),
 		DNSResolverFields:      indentYAMLBlock(dnsResolverFields, "  "),
 		DNSReferences:          dnsReferences,
+		SystemDNSAdaptations:   systemDNSAdaptations,
 		PolicySections:         policySections,
 	}, nil
 }

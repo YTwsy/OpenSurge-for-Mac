@@ -181,8 +181,10 @@ Mihomo 已退出也须先完成停止或清理。仍需网络恢复时返回 `40
 
 ## 自定义 DNS 草稿
 
-- `GET /api/v1/custom-dns` 返回 `document`（`schema_version: 1`、`enabled`、`yaml`）、
+- `GET /api/v1/custom-dns` 返回 `document`（`schema_version: 1`、`enabled`、可选 `mode`、`yaml`）、
   revision/ETag、映射/策略数及 desired/applied；未保存过的草稿默认关闭。
+  默认合并模式省略 `mode`。`mode: replace` 对所有来源生效。旧版空列表草稿返回
+  `empty_nameserver: true`，可按原 revision 修复或禁用，启用的空列表不能应用。
 - `PUT /api/v1/custom-dns` 接收同一 document，并要求 `If-Match`。Store 在锁内比较和
   原子写入，冲突返回 409；格式无效返回 422，不覆盖上次有效草稿。允许保存有应用前提
   冲突的格式合法草稿。此操作不写网关配置或改变进程。
@@ -190,7 +192,9 @@ Mihomo 已退出也须先完成停止或清理。仍需网络恢复时返回 `40
   返回规范化 document 和将替换的 sections；不保存，由界面确认采用。
 - `POST /api/v1/custom-dns/preview` 接收未保存 document，基于已保存网络设置及当前来源/
   overlay 生成只读预览，返回自定义/受管前后变化、双入口前提、blockers、DNS 引用和
-  最终 DNS 片段。临时文件随请求清理；不启动核心或修改原始来源、草稿、desired/applied。
+  最终 DNS 片段。可同时传查询参数 `source_id` 和 `source_digest`，只读预览指定的
+  库内版本。服务端校验快照，版本变化返回 422，不自动切换来源。返回的
+  `system_dns_adaptations` 列出每项适配操作及可用的最终值。临时文件随请求清理；不启动核心或修改原始来源、草稿、desired/applied。
 
 单个可导入/导出的文本最多 2 MiB；JSON 请求上限为单 document 14 MiB、导入 26 MiB，
 用于容纳 JSON 转义和当前草稿加导入内容，解析后仍独立执行文本限制。Helper 的整个请求

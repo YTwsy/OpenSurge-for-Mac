@@ -199,12 +199,14 @@ func sourceVersion(source Source) SourceVersion {
 
 func (s *Server) decorateSourceStates(sources []Source) []Source {
 	desiredProfile, appliedProfile, desiredSource := s.profileCompositionDigests()
+	cfg, cfgErr := config.LoadRuntime(s.configPath)
 	_, overlay, _, overlayErr := s.loadProfileOverlay()
 	result := append([]Source(nil), sources...)
 	for i := range result {
 		result[i].Versions = append([]SourceVersion(nil), result[i].Versions...)
 		result[i].EffectiveInventory = result[i].Inventory
 		result[i].OverlayCompatible = overlayErr == nil
+		result[i].SystemDNSAdaptations = nil
 		if overlayErr != nil {
 			result[i].OverlayValidation = overlayErr.Error()
 		} else if data, _, err := readValidatedSourceSnapshot(s.store.Dir(), result[i]); err != nil {
@@ -217,6 +219,14 @@ func (s *Server) decorateSourceStates(sources []Source) []Source {
 			result[i].EffectiveDigest = composition.Digest
 			result[i].EffectiveInventory = inventoryFromInspection(composition.Inspection)
 			result[i].OverlayValidation = "compatible with global profile overlay"
+			if cfgErr == nil && result[i].Kind == "mihomo_profile" {
+				if adaptations, dnsErr := mihomo.CheckComposedProfileDNS(cfg, []byte(composition.ProfileYAML)); dnsErr != nil {
+					result[i].OverlayCompatible = false
+					result[i].OverlayValidation = dnsErr.Error()
+				} else if len(adaptations) > 0 {
+					result[i].SystemDNSAdaptations = adaptations
+				}
+			}
 		}
 		result[i].Desired = desiredSource != "" && result[i].Digest == desiredSource
 		result[i].Applied = result[i].Desired && desiredProfile != "" && desiredProfile == appliedProfile

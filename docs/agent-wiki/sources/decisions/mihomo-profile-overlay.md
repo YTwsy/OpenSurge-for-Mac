@@ -61,10 +61,12 @@ failure is reported separately and does not turn deletion into a failed action.
 ## File-based custom DNS
 
 Sources exposes one optional **Custom DNS** draft as a sibling of the Global
-Extension, with an independent enable flag. Network Settings shows a read-only
+Extension, with an independent enable flag and subscription DNS mode (`merge`
+default, or `replace`). Network Settings shows a read-only
 status summary and links to `/sources#custom-dns`, which expands and focuses the
 editor. The control service stores `custom-dns.json` (schema version,
-enabled flag and portable YAML); absence means disabled. Saving uses an atomic
+enabled flag, optional mode and portable YAML); absence means disabled, and
+omitted/merge mode keeps identical digests across upgrades. Saving uses an atomic
 Store `If-Match` comparison and never mutates the desired gateway config or a
 running process. Import and preview are also non-applying operations.
 
@@ -97,11 +99,26 @@ resolver protocol/parameter semantics.
 
 Composition order is raw source (or managed base), enabled global overlay,
 enabled custom DNS, then gateway fields/system DNS coordination/reference binding.
-The original snapshot is unchanged. Hosts and both nameserver-policy mappings
-merge by normalized domain key; a custom value replaces the whole inherited IP
-or resolver list. Other mappings merge recursively and ordinary arrays/scalars
-replace when supplied. Missing fields and empty mappings do not delete inherited
-entries. Removing a custom entry restores inheritance on the next composition.
+The original snapshot is unchanged. Hosts always merge by normalized domain key
+so subscription node/provider hosts stay intact. In default `merge` mode, both
+nameserver-policy mappings merge by normalized domain key (a custom value replaces
+the whole inherited resolver list), other mappings merge recursively, and ordinary
+arrays/scalars replace when supplied; missing fields and empty mappings do not
+delete inherited entries, and removing a custom entry restores inheritance on the
+next composition. In `replace` mode, inherited `dns` fields from the subscription
+and global overlay are discarded and replaced entirely by the custom `dns` section
+(falling back to OpenSurge's default `1.1.1.1` / `8.8.8.8` upstreams if custom
+`dns.nameserver` is omitted, while rejecting an explicit empty `nameserver: []`).
+Replacement applies to every source across switches and refreshes. It clears
+inherited listener evidence and DNS service declarations. Gateway listener and
+forwarding-loop checks still apply. Old merge drafts containing an empty
+`nameserver` remain readable with their original revision. Users may repair
+or disable them. An enabled candidate with an empty list is rejected.
+
+Source library compatibility checks and source previews also surface DNS
+coordination conflicts (with exact field paths) and automatic `system` resolver
+adaptations before application; blocked previews return HTTP 422 together with
+source/effective YAML diagnostics so users can inspect the conflicting fields.
 
 Fake-IP filtering is mode dependent. The inherited default mode is `blacklist`.
 With the same or omitted mode, blacklist/whitelist append unique custom entries;
@@ -128,6 +145,10 @@ using a private temporary directory below the managed runtime root. It reads the
 existing root-only workspace base without changing its permissions, returns only
 DNS/hosts sections and composition diagnostics, then removes temporary profiles.
 It never starts/stops a prepared or gateway engine or commits configuration.
+From a source conflict, the browser can identify a library snapshot by source ID
+and digest. The server verifies and reads that snapshot and the Helper renders it
+in isolation. Stale versions fail explicitly. Preview-only inputs cannot be
+committed by the workspace and applying a source remains a separate action.
 The browser cannot choose base, runtime or output paths. Control Service and
 Helper must both include this action; an unavailable/older Helper fails explicitly.
 
@@ -186,7 +207,10 @@ its own. Its schema is intentionally operation-based:
 - add or explicitly replace named proxies, proxy providers, proxy groups, and
   rule providers;
 - patch an existing proxy group by appending proxies/groups or proxy providers;
-- merge or append only retained DNS resolver/filter fields.
+- merge, replace, append, or remove only retained DNS resolver/filter fields (`nameserver` cannot be removed).
+
+Before `dns.remove` or `dns.replace`, bounded alias expansion preserves values
+referenced by other DNS fields even when their anchor owner is removed or replaced.
 
 This schema is broader than the ordinary user interface. The Sources page has
 one complete-profile import surface: the existing local YAML chooser/dropzone.
@@ -324,6 +348,10 @@ when a final target changes. Raw source snapshots stay unchanged. This extension
 is composition evidence, not authority to restore a subscription listener.
 
 After overlay and managed DNS coordination, classify the final targets again.
+Resolver adaptation remaps field paths by node identity. Surviving explicit
+targets retain their original service and origin even when a preceding `system`
+entry expands to several addresses or disappears. Generated addresses cannot
+inherit the old declarations at their new indices.
 Only confirmed self references in `proxy-server-nameserver` and
 `proxy-server-nameserver-policy` are automatically rebound. Supported targets are
 literal UDP/TCP loopback endpoints covered by an enabled original wildcard or

@@ -341,7 +341,26 @@ custom rules. Whitelist matches mean Fake-IP, not real-IP exceptions.
 Custom values override matching subscription/global-overlay keys; removing an
 override restores inheritance. IP and resolver lists replace the whole value for
 that key. Hosts take precedence over upstream policy and can also affect node and
-provider resolution; more specific names may win over wildcards.
+provider resolution; more specific names may win over wildcards. To standardize
+DNS across multiple subscriptions (or bypass unadaptable `system` resolvers and
+complex `nameserver-policy` entries), switch **Subscription DNS mode** to
+**Replace subscription DNS**. This discards subscription and overlay `dns`
+settings, keeps merged `hosts`, and uses default upstreams if `nameserver` is
+omitted. **Replacement applies to all subscriptions**, including after a switch
+or refresh.
+
+Choose **Resolve in Custom DNS** on a conflicting source to preview your edits
+against that exact version while keeping the current source selected. Save the
+draft, return to Sources and choose which subscription to apply. Select the
+source again if it changes during editing. If an older draft contains an empty
+`dns.nameserver`, add an upstream, remove that field or disable Custom DNS and save.
+
+With Mac system DNS on, Preview explains how `system` and `dhcp://system` are
+handled. If `respect-rules` or a node DNS policy requires a node resolver, the
+stopped gateway can temporarily use a configured direct IP upstream. Startup
+prefers the original Mac DNS when available. Supply explicit upstreams or use
+replacement if no safe node resolver exists, the primary list contains only
+system resolvers, or a resolver has parameters such as `system#PROXY`.
 
 Enabling requires the managed DNS upstream, TUN auto-route and Mac system DNS
 coordination. While DHCP is enabled, single-label names and the DHCP suffix

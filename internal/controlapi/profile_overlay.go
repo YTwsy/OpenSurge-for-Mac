@@ -100,30 +100,45 @@ func (s *Server) handleSourcePreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "profile_overlay_incompatible", err.Error())
 		return
 	}
-	final, err := s.renderProfileOverlayPreview(composition.ProfileYAML)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "profile_overlay_preview_failed", err.Error())
-		return
-	}
 	effectiveInventory := inventoryFromInspection(composition.Inspection)
-	dnsReferences, err := mihomo.DNSReferenceBindings(final)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "dns_reference_preview_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, ProfileOverlayPreview{
+	preview := ProfileOverlayPreview{
 		SchemaVersion:        SchemaVersion,
 		SourceID:             source.ID,
 		SourceYAML:           string(sourceData),
 		OverlayYAML:          string(overlayData),
 		EffectiveProfileYAML: composition.ProfileYAML,
-		FinalMihomoYAML:      final,
 		OriginalInventory:    source.Inventory,
 		EffectiveInventory:   effectiveInventory,
 		Diff:                 diffInventory(source.Digest, source.Inventory, effectiveInventory),
-		Validation:           "结构组合通过；实际应用前仍会运行 mihomo 引擎校验。",
-		DNSReferences:        dnsReferences,
-	})
+	}
+	final, err := s.renderProfileOverlayPreview(composition.ProfileYAML)
+	if err != nil {
+		preview.Blockers = []string{err.Error()}
+		preview.Validation = "最终配置存在冲突，请查看阻断原因并对照原始来源或有效来源排查。"
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": map[string]string{
+				"code":    "profile_overlay_preview_failed",
+				"message": err.Error(),
+			},
+			"preview": preview,
+		})
+		return
+	}
+	dnsReferences, err := mihomo.DNSReferenceBindings(final)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "dns_reference_preview_failed", err.Error())
+		return
+	}
+	adaptations, err := mihomo.SystemDNSAdaptations(final)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "system_dns_preview_failed", err.Error())
+		return
+	}
+	preview.FinalMihomoYAML = final
+	preview.Validation = "结构组合通过；实际应用前仍会运行 mihomo 引擎校验。"
+	preview.DNSReferences = dnsReferences
+	preview.SystemDNSAdaptations = adaptations
+	writeJSON(w, http.StatusOK, preview)
 }
 
 func (s *Server) renderProfileOverlayPreview(effectiveProfile string) (string, error) {

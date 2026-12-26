@@ -364,28 +364,29 @@ type Operation struct {
 }
 
 type Source struct {
-	SchemaVersion       int             `json:"schema_version"`
-	ID                  string          `json:"id"`
-	Name                string          `json:"name"`
-	Kind                string          `json:"kind"`
-	Origin              string          `json:"origin"`
-	FetchURL            string          `json:"fetch_url,omitempty"`
-	SnapshotPath        string          `json:"snapshot_path,omitempty"`
-	SnapshotDisplayPath string          `json:"snapshot_display_path,omitempty"`
-	Digest              string          `json:"digest"`
-	Size                int64           `json:"size"`
-	Valid               bool            `json:"valid"`
-	Validation          string          `json:"validation,omitempty"`
-	Inventory           Inventory       `json:"inventory"`
-	ImportedAt          time.Time       `json:"imported_at"`
-	Desired             bool            `json:"desired"`
-	Applied             bool            `json:"applied"`
-	Versions            []SourceVersion `json:"versions"`
-	Diff                SourceDiff      `json:"diff"`
-	EffectiveDigest     string          `json:"effective_digest,omitempty"`
-	EffectiveInventory  Inventory       `json:"effective_inventory"`
-	OverlayCompatible   bool            `json:"overlay_compatible"`
-	OverlayValidation   string          `json:"overlay_validation,omitempty"`
+	SchemaVersion        int                          `json:"schema_version"`
+	ID                   string                       `json:"id"`
+	Name                 string                       `json:"name"`
+	Kind                 string                       `json:"kind"`
+	Origin               string                       `json:"origin"`
+	FetchURL             string                       `json:"fetch_url,omitempty"`
+	SnapshotPath         string                       `json:"snapshot_path,omitempty"`
+	SnapshotDisplayPath  string                       `json:"snapshot_display_path,omitempty"`
+	Digest               string                       `json:"digest"`
+	Size                 int64                        `json:"size"`
+	Valid                bool                         `json:"valid"`
+	Validation           string                       `json:"validation,omitempty"`
+	Inventory            Inventory                    `json:"inventory"`
+	ImportedAt           time.Time                    `json:"imported_at"`
+	Desired              bool                         `json:"desired"`
+	Applied              bool                         `json:"applied"`
+	Versions             []SourceVersion              `json:"versions"`
+	Diff                 SourceDiff                   `json:"diff"`
+	EffectiveDigest      string                       `json:"effective_digest,omitempty"`
+	EffectiveInventory   Inventory                    `json:"effective_inventory"`
+	OverlayCompatible    bool                         `json:"overlay_compatible"`
+	OverlayValidation    string                       `json:"overlay_validation,omitempty"`
+	SystemDNSAdaptations []mihomo.SystemDNSAdaptation `json:"system_dns_adaptations,omitempty"`
 }
 
 type SourceSnapshotFile struct {
@@ -453,17 +454,19 @@ type ProfileOverlaySaveRequest struct {
 }
 
 type ProfileOverlayPreview struct {
-	SchemaVersion        int                   `json:"schema_version"`
-	SourceID             string                `json:"source_id"`
-	SourceYAML           string                `json:"source_yaml"`
-	OverlayYAML          string                `json:"overlay_yaml"`
-	EffectiveProfileYAML string                `json:"effective_profile_yaml"`
-	FinalMihomoYAML      string                `json:"final_mihomo_yaml"`
-	OriginalInventory    Inventory             `json:"original_inventory"`
-	EffectiveInventory   Inventory             `json:"effective_inventory"`
-	Diff                 SourceDiff            `json:"diff"`
-	Validation           string                `json:"validation"`
-	DNSReferences        []mihomo.DNSReference `json:"dns_references,omitempty"`
+	SchemaVersion        int                          `json:"schema_version"`
+	SourceID             string                       `json:"source_id"`
+	SourceYAML           string                       `json:"source_yaml"`
+	OverlayYAML          string                       `json:"overlay_yaml"`
+	EffectiveProfileYAML string                       `json:"effective_profile_yaml"`
+	FinalMihomoYAML      string                       `json:"final_mihomo_yaml"`
+	OriginalInventory    Inventory                    `json:"original_inventory"`
+	EffectiveInventory   Inventory                    `json:"effective_inventory"`
+	Diff                 SourceDiff                   `json:"diff"`
+	Validation           string                       `json:"validation"`
+	Blockers             []string                     `json:"blockers,omitempty"`
+	DNSReferences        []mihomo.DNSReference        `json:"dns_references,omitempty"`
+	SystemDNSAdaptations []mihomo.SystemDNSAdaptation `json:"system_dns_adaptations,omitempty"`
 }
 
 type SelectionRequest struct {

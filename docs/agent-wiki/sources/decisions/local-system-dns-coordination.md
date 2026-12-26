@@ -37,12 +37,30 @@ UDP 与 TCP 53 都必须被劫持。LAN 路由器和链路本地 DNS 不保证�
 不等于主机解析已恢复，也不提供引擎崩溃后的网络 kill switch。
 
 只修改该服务的 DNS 服务器，不改搜索域、其他服务、系统 supplemental resolver、
-`/etc/resolver` 或 mDNS。原解析器只用于 `.lan`、`home.arpa`、私有反向域和该服务
-搜索域的 `nameserver-policy`，保留显式导入的同名 policy。默认 blacklist 和 rule
-模式为这些域保留真实地址；whitelist 保留导入过滤语义。原路由器不作为公网 fallback。
-无法作为原解析器使用的自身监听/loopback/fake 地址会被排除。
-导入 DNS 中的 `system`（含旧 `dhcp://system` 写法）在接管开启时必须拒绝，
-避免引擎递归解析自己；改用显式解析器，或明确关闭该协同功能。
+`/etc/resolver` 或 mDNS。原解析器只用于 `.lan`、`home.arpa`、私有反向域、该服务
+搜索域的 `nameserver-policy`，以及订阅中显式声明为 `system` / `dhcp://system` 的
+辅助与策略解析器（`default-nameserver`、`direct-nameserver`、`proxy-server-nameserver`、
+`nameserver-policy`、`proxy-server-nameserver-policy`），保留显式导入的同名 policy。
+默认 blacklist 和 rule 模式为私有域保留真实地址；whitelist 保留导入过滤语义。
+主 `nameserver` 与 `fallback` 移除纯 `system` / `dhcp://system` 并保留显式上游。
+只有系统解析器的 `fallback` 会整项移除。原路由器不会自动进入这两个字段。
+
+停机校验和准备态暂时省略辅助与策略字段中的系统解析器。正式启动在写配置前读取
+原 DNS，单独标记已完成捕获，重启引擎沿用运行快照。过滤自身、接管地址、loopback、
+fake 地址和不可用地址并去重。原 DNS 不可用时保留同字段的显式上游，空的可选项省略。
+省略 `default-nameserver` 会使用 mihomo 内置默认值。`x-opensurge-system-dns-adaptations`
+区分延后、显式保留、移除、内置默认值、临时与正式回退，并记录实际绑定的上游。
+
+`respect-rules` 开启或仍有 `proxy-server-nameserver-policy` 时，节点解析器不能为空。
+若适配移除了唯一的系统上游，按 `nameserver`、`default-nameserver` 顺序选择首个可用的
+直接 IP 端点（裸 IP 或无参数 UDP/TCP），排除代理、主机名和本地监听依赖。无安全候选则
+来源、预览和应用都报告字段与依赖。临时值仅进入渲染结果，正式启动优先绑定可用原 DNS。
+原始字段与目标匹配的服务声明和来源跟随保留的 YAML 节点移动，新插入的地址独立标注为受管。
+
+若主 `nameserver` 仅含 `system`（无任何显式公网解析器），或任意解析器使用带参数的
+`system://`、`system#`、`system?`、`dhcp://system#` 等写法，在接管开启时仍必须拒绝，
+并报告精确字段路径与原值；改用显式解析器、开启自定义 DNS 的“完全替代订阅 DNS”模式，
+或明确关闭该协同功能。
 
 订阅自身 DNS 的引用绑定发生在最终解析配置合成后，正式端点仍为受管的 1053，
 不改变本页的系统 DNS 接管目的地址或恢复顺序。准备态如需自身 DNS，只开启同一核心的

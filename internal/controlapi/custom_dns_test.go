@@ -237,3 +237,130 @@ func TestCustomDNSWorkspaceEnableDisableAndSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// v0.3.5 allowed empty nameserver lists even on a disabled draft. These
+// revisions were produced by its actual Store, before the mode field existed.
+func TestCustomDNSLegacyEmptyNameserverRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		enabled  bool
+		revision string
+	}{
+		{false, "f065b9e455f7a472bed317c5aac92b7768a0a6b3a8a3dc9513608648606f2d2c"},
+		{true, "1312a598b5a7cd2388d1fef45a20183cace1d038be2f227b83be4b6dc47286e2"},
+	} {
+		server := newTestServer(t)
+		legacy := mihomo.CustomDNSDocument{SchemaVersion: 1, Enabled: tc.enabled, YAML: "dns: {nameserver: []}\n"}
+		raw, _ := json.Marshal(legacy)
+		path := filepath.Join(server.store.Dir(), "custom-dns.json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		response := performAuthorized(server, http.MethodGet, "/api/v1/custom-dns", nil)
+		var result CustomDNSResponse
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Revision != tc.revision || !result.EmptyNameserver || result.Document != legacy {
+			t.Fatalf("bad legacy response: %s", response.Body.String())
+		}
+		after, _ := os.ReadFile(path)
+		if !bytes.Equal(after, raw) {
+			t.Fatal("GET rewrote the stored draft")
+		}
+		source, err := server.importReader("Ordinary", "mihomo_profile", "file:test.yaml", strings.NewReader("rules: ['MATCH,DIRECT']\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := server.decorateSourceStates([]Source{source})
+		if listed[0].OverlayCompatible == tc.enabled {
+			t.Fatalf("disabled drafts must not block other sources; enabled empty candidates must: %+v", listed)
+		}
+		if tc.enabled {
+			if err := server.store.saveCustomDNS(legacy, tc.revision); err == nil {
+				t.Fatal("accepted an empty enabled candidate")
+			}
+			response = performAuthorized(server, http.MethodPost, "/api/v1/custom-dns/preview", raw)
+			if response.Code != 422 {
+				t.Fatalf("bad legacy preview %d", response.Code)
+			}
+		}
+		fixed, _, err := mihomo.ImportCustomDNS(legacy, "yaml", []byte("dns: {nameserver: [1.1.1.1]}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixed.Enabled = true
+		if err := server.store.saveCustomDNS(fixed, "stale"); !errors.Is(err, errCustomDNSRevision) {
+			t.Fatal("revision guard lost", err)
+		}
+		if err := server.store.saveCustomDNS(fixed, tc.revision); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := server.customDNSResponse()
+		if err != nil || saved.EmptyNameserver || saved.Revision != "7f40a49045aa76a09e1e4c327817c1c1ab78f28c2c72a3d7f408fc928597bd16" || !server.decorateSourceStates([]Source{source})[0].OverlayCompatible {
+			t.Fatalf("repair did not preserve v0.3.5 digest or compatibility: %+v %v", saved, err)
+		}
+	}
+}
+
+func TestCustomDNSConflictPreviewTargetsOnlySelectedSnapshot(t *testing.T) {
+	server := newTestServer(t)
+	cfg := writeDNSPreviewAppliedBase(t, server.configPath, true)
+	const raw = "hosts: {other.example: 192.0.2.88}\ndns: {nameserver: [system]}\nproxies: [{name: private, type: http, server: 192.0.2.1, port: 8080, password: target-private-secret}]\nrules: ['MATCH,DIRECT']\n"
+	source, err := server.importReader("Other", "mihomo_profile", "file:other.yaml", strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, path := range []string{server.configPath, policyWorkspaceBasePath(cfg), cfg.Mihomo.Profile, source.SnapshotPath} {
+		before[path] = fileDigest(path)
+	}
+	_, rev, _ := server.loadCustomDNS()
+	url := "/api/v1/custom-dns/preview?source_id=" + source.ID + "&source_digest=" + source.Digest
+	doc := mihomo.DefaultCustomDNSDocument()
+	for _, replace := range []bool{false, true} {
+		if replace {
+			doc.Enabled = true
+			doc.Mode = "replace"
+			doc.YAML = "dns: {nameserver: [9.9.9.9]}\n"
+		}
+		payload, _ := json.Marshal(doc)
+		res := performAuthorized(server, http.MethodPost, url, payload)
+		var p CustomDNSPreview
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &p) != nil || !strings.Contains(p.BaseYAML, "other.example") || strings.Contains(res.Body.String(), "private-secret") {
+			t.Fatalf("wrong preview: %s", res.Body.String())
+		}
+		if replace {
+			if len(p.Blockers) != 0 || !strings.Contains(p.FinalYAML, "9.9.9.9") || !strings.Contains(p.FinalYAML, "other.example") {
+				t.Fatal(res.Body.String())
+			}
+		} else if len(p.Blockers) != 1 || !strings.Contains(p.Blockers[0], "dns.nameserver[0]") {
+			t.Fatal(res.Body.String())
+		}
+	}
+	for path, digest := range before {
+		if fileDigest(path) != digest {
+			t.Fatalf("preview changed %s", path)
+		}
+	}
+	if _, after, _ := server.loadCustomDNS(); after != rev {
+		t.Fatal("preview saved draft")
+	}
+	assertNoDNSPreviewFiles(t, cfg.Runtime.Dir)
+	input, err := server.customDNSPreviewInput(source.ID, source.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.CustomDNS = &doc
+	if _, _, err := workspaceCandidate(server.configPath, cfg, input); err == nil {
+		t.Fatal("preview-only snapshot accepted for deployment")
+	}
+	payload, _ := json.Marshal(doc)
+	for _, invalid := range []string{url + "stale", "/api/v1/custom-dns/preview?source_id=unknown"} {
+		if res := performAuthorized(server, http.MethodPost, invalid, payload); res.Code != 422 {
+			t.Fatalf("accepted stale target: %s", res.Body.String())
+		}
+	}
+	if err := os.WriteFile(source.SnapshotPath, []byte("rules: ['MATCH,DIRECT']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res := performAuthorized(server, http.MethodPost, url, payload); res.Code != 422 {
+		t.Fatalf("accepted changed snapshot: %s", res.Body.String())
+	}
+}
