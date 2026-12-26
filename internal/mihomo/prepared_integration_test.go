@@ -163,8 +163,33 @@ rules: ["MATCH,Manual"]
 		if err := SelectProxyGroup(ctx, apiCfg, "Manual", "provider-node"); err != nil {
 			return err
 		}
+		providerNode := func() (ProxyHealth, error) {
+			health, err := FetchProxyHealth(ctx, apiCfg)
+			if err != nil {
+				return ProxyHealth{}, err
+			}
+			for _, node := range health.Proxies {
+				if node.Name == "provider-node" && node.Provider == "subscription" && node.Probeable {
+					return node, nil
+				}
+			}
+			return ProxyHealth{}, fmt.Errorf("missing provider node in health: %+v", health.Proxies)
+		}
+		node, err := providerNode()
+		if err != nil {
+			return err
+		}
+		probe := MeasureProxyHealthDelay(ctx, apiCfg, node, origin.URL+"/generate_204", 2*time.Second)
+		if probe.Status != "reachable" || probe.DelayMS <= 0 {
+			return fmt.Errorf("provider probe failed: %+v", probe)
+		}
+		node, err = providerNode()
+		if err != nil || node.DelayMS != probe.DelayMS || node.TestedAt == "" || node.Status != "reachable" {
+			return fmt.Errorf("provider delay lost on refresh: %+v, %v", node, err)
+		}
+		beforeDirectProbe := probes.Load()
 		result := MeasureProxyDelay(ctx, apiCfg, "extension-node", origin.URL+"/generate_204", 2*time.Second)
-		if result.Status != "reachable" || probes.Load() == 0 {
+		if result.Status != "reachable" || probes.Load() <= beforeDirectProbe {
 			return fmt.Errorf("real local probe failed: %+v requests=%d", result, probes.Load())
 		}
 		// This proxy server can only be reached through the imported hosts

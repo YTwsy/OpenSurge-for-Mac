@@ -130,6 +130,23 @@ describe('PoliciesPage', () => {
     expect(api.testProxyHealth).not.toHaveBeenCalled()
   })
 
+  it('enables group testing for untested subscription members and displays their delays', async () => {
+    workspace.groups = [{ name: 'Asia', type: 'Selector', selected: 'Proxy-A', options: ['Proxy-A', 'Proxy-B'] }]
+    workspace.health.proxies = health.proxies.filter(proxy => proxy.provider === 'home').map(proxy => ({
+      ...proxy, status: 'untested', delay_ms: undefined, tested_at: undefined,
+    }))
+    render(<PoliciesPageHarness />)
+    const button = await screen.findByRole('button', { name: '检测本组' })
+    expect(button).toHaveProperty('disabled', false)
+    expect(button.parentElement?.textContent).toContain('0 / 2 可达')
+    workspace.health = structuredClone(health)
+    await userEvent.click(button)
+    expect(api.policyWorkspace).toHaveBeenCalledWith({ action: 'test', names: ['Proxy-A', 'Proxy-B'] }, expect.anything())
+    await waitFor(() => expect(button.parentElement?.textContent).toContain('1 / 2 可达'))
+    expect(within(screen.getByRole('button', { name: 'Asia 选择 Proxy-A' })).getByText('86 ms')).toBeTruthy()
+    expect(within(screen.getByRole('button', { name: 'Asia 选择 Proxy-B' })).getByText('超时')).toBeTruthy()
+  })
+
   it.each(['running', 'prepared'] as const)('shows each finished node while another is still being tested in %s mode', async mode => {
     workspace.mode = mode
     render(<PoliciesPageHarness data={mode === 'running' ? overview : null} />)

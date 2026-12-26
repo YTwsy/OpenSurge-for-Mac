@@ -147,6 +147,9 @@ func TestFetchProxyHealthKeepsLeafStatusAndLatestDelay(t *testing.T) {
 	cfg := config.Default()
 	cfg.Mihomo.APIAddr = "127.0.0.1:9090"
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/proxies" {
+			t.Fatalf("unexpected lookup for a complete proxy snapshot: %s", req.URL)
+		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Status:     "200 OK",
@@ -188,6 +191,80 @@ func TestFetchProxyHealthKeepsLeafStatusAndLatestDelay(t *testing.T) {
 	}
 	if got := byName["Proxy"]; got.Selected != "HK" || !got.Probeable {
 		t.Fatalf("Proxy = %#v", got)
+	}
+}
+
+func TestProxyHealthResolvesOnlyUnambiguousMissingGroupMembers(t *testing.T) {
+	cfg := config.Default()
+	cfg.Mihomo.Secret = "test-secret"
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "Bearer test-secret" {
+			t.Fatal("missing controller authorization")
+		}
+		var body string
+		switch req.URL.Path {
+		case "/proxies":
+			body = `{"proxies":{
+				"Mixed":{"type":"Selector","all":["local","shared","new","failed","pass","ambiguous","unknown"]},
+				"Auto":{"type":"Fallback","all":["shared"]},
+				"local":{"type":"Http","provider":"metadata"}
+			}}`
+		case "/providers/proxies":
+			body = `{"providers":{
+				"home":{"proxies":[
+					{"name":"local","type":"Vless"},
+					{"name":"shared","type":"Trojan","udp":true,"history":[{"delay":0},{"time":"latest","delay":91}]},
+					{"name":"new","type":"Http","alive":true},
+					{"name":"failed","type":"Http","history":[{"time":"latest","delay":0}]},
+					{"name":"pass","type":"PassRule"},
+					{"name":"ambiguous","type":"Vless"},
+					{"name":"unused","type":"Http"}
+				]},
+				"work":{"proxies":[{"name":"ambiguous","type":"Trojan"}]},
+				"synthetic":{"vehicleType":"Compatible","proxies":[{"name":"shared","type":"Trojan"}]}
+			}}`
+		case "/proxies/local/delay":
+			body = `{"delay":42}`
+		default:
+			t.Fatalf("unexpected URL: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	snapshot, err := fetchProxyHealthWithClient(t.Context(), cfg, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Proxies) != 7 {
+		t.Fatalf("unexpected or duplicate members: %+v", snapshot.Proxies)
+	}
+	byName := make(map[string]ProxyHealth)
+	for _, proxy := range snapshot.Proxies {
+		byName[proxy.Name] = proxy
+	}
+	if p := byName["shared"]; !p.Probeable || p.Provider != "home" || !p.UDP || p.DelayMS != 91 || p.TestedAt != "latest" || p.Status != "reachable" {
+		t.Fatalf("shared member: %+v", p)
+	}
+	if byName["new"].Status != "untested" || byName["failed"].Status != "unreachable" ||
+		byName["pass"].Probeable || byName["pass"].Status != "not_applicable" {
+		t.Fatalf("unexpected provider status: %+v", byName)
+	}
+	local := byName["local"]
+	if local.Type != "Http" || measureProxyDelayWithClient(t.Context(), cfg, client, local, "https://example.com", time.Second).DelayMS != 42 {
+		t.Fatalf("top-level proxy replaced by provider: %+v", local)
+	}
+}
+
+func TestProxyHealthKeepsTopLevelNodesWhenProvidersUnavailable(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/providers/proxies" {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		}
+		const body = `{"proxies":{"A":{"type":"Selector","all":["missing","local"]},"local":{"type":"Http"}}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	snapshot, err := fetchProxyHealthWithClient(t.Context(), config.Default(), client)
+	if err != nil || len(snapshot.Proxies) != 2 || snapshot.Proxies[1].Name != "local" || !snapshot.Proxies[1].Probeable {
+		t.Fatalf("unexpected snapshot: %+v, err=%v", snapshot, err)
 	}
 }
 
@@ -282,7 +359,7 @@ func TestMeasureProxyDelay(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(`{"delay":137}`)), Header: make(http.Header)}, nil
 	})}
 
-	result := measureProxyDelayWithClient(context.Background(), cfg, client, "HK Node", "https://example.com/generate_204", 3500*time.Millisecond)
+	result := measureProxyDelayWithClient(context.Background(), cfg, client, ProxyHealth{Name: "HK Node"}, "https://example.com/generate_204", 3500*time.Millisecond)
 	if result.Status != "reachable" || result.DelayMS != 137 || result.Name != "HK Node" || result.Error != "" {
 		t.Fatalf("result = %#v", result)
 	}
@@ -294,7 +371,7 @@ func TestMeasureProxyDelayKeepsTimeoutSeparateFromLatency(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusGatewayTimeout, Status: "504 Gateway Timeout", Body: io.NopCloser(strings.NewReader("context deadline exceeded")), Header: make(http.Header)}, nil
 	})}
 
-	result := measureProxyDelayWithClient(context.Background(), cfg, client, "slow", DefaultProxyDelayTestURL, 5*time.Second)
+	result := measureProxyDelayWithClient(context.Background(), cfg, client, ProxyHealth{Name: "slow"}, DefaultProxyDelayTestURL, 5*time.Second)
 	if result.Status != "timeout" || result.DelayMS != 0 || result.Error != "context deadline exceeded" {
 		t.Fatalf("result = %#v", result)
 	}

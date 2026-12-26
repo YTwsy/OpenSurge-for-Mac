@@ -88,7 +88,7 @@ func (s *Server) handleProxyHealthTests(w http.ResponseWriter, r *http.Request) 
 			for index := range jobs {
 				proxy := available[names[index]]
 				testURL, timeout := proxyHealthProbe(proxy, snapshot.TestURL)
-				results[index] = s.measureProxyDelay(r.Context(), cfg, names[index], testURL, timeout)
+				results[index] = s.measureProxyDelay(r.Context(), cfg, proxy, testURL, timeout)
 			}
 		}()
 	}

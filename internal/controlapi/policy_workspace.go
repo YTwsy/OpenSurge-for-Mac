@@ -549,8 +549,9 @@ func runPolicyWorkspace(ctx context.Context, configPath string, input PolicyWork
 				}
 			}
 			response.Results = measurePolicyWorkspaceNodes(ctx, names, func(ctx context.Context, name string) mihomo.ProxyDelayResult {
-				url, timeout := proxyHealthProbe(available[name], health.TestURL)
-				return mihomo.MeasureProxyDelay(ctx, apiConfig, name, url, timeout)
+				proxy := available[name]
+				url, timeout := proxyHealthProbe(proxy, health.TestURL)
+				return mihomo.MeasureProxyHealthDelay(ctx, apiConfig, proxy, url, timeout)
 			})
 			if err := ctx.Err(); err != nil {
 				return err

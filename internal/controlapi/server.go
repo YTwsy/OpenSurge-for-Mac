@@ -77,7 +77,7 @@ type Server struct {
 	fetchProxyHealth      func(context.Context, config.Config) (mihomo.ProxyHealthSnapshot, error)
 	fetchLocalRouting     func(context.Context, config.Config) (mihomo.LocalRoutingSnapshot, error)
 	setLocalRouting       func(context.Context, config.Config, string, string) (mihomo.LocalRoutingSnapshot, error)
-	measureProxyDelay     func(context.Context, config.Config, string, string, time.Duration) mihomo.ProxyDelayResult
+	measureProxyDelay     func(context.Context, config.Config, mihomo.ProxyHealth, string, time.Duration) mihomo.ProxyDelayResult
 	probeConnectivity     func(context.Context, config.Config, ConnectivityTarget) ConnectivityResult
 	trafficSampler        *trafficRateSampler
 	connectionObservation connectionObservationCache
@@ -241,7 +241,7 @@ func New(options Options) (*Server, error) {
 		fetchProxyHealth:      mihomo.FetchProxyHealth,
 		fetchLocalRouting:     mihomo.FetchLocalRouting,
 		setLocalRouting:       mihomo.SetLocalRouting,
-		measureProxyDelay:     mihomo.MeasureProxyDelay,
+		measureProxyDelay:     mihomo.MeasureProxyHealthDelay,
 		probeConnectivity:     probeConnectivityTarget,
 		trafficSampler:        newTrafficRateSampler(),
 		gatewayStatus: func(ctx context.Context, cfg config.Config) (gateway.Status, error) {

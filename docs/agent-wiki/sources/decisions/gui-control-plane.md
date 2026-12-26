@@ -185,9 +185,14 @@ policy 的常规编辑是整文档提交；地址变化提示另提供仅更新�
 尚无节点也属于正常空状态。候选错误必须显示具体原因并清除旧成功快照，不能回退到旧
 配置启动。
 
-策略页承担完整节点健康中心：`GET /api/v1/proxy-health` 汇总 mihomo `/proxies`，
-`POST /api/v1/proxy-health/tests` 只允许探测当前 snapshot 中的 leaf proxy，并使用固定
-`generate_204` URL 和受限并发调用 mihomo delay API。策略页显示全部节点状态并允许
+策略工作区和 `GET /api/v1/proxy-health` 从 mihomo `/proxies` 读取健康状态。策略组
+引用的成员缺少顶层记录时，从 `/providers/proxies` 补齐唯一匹配的节点及其检测历史。
+顶层记录优先，多个订阅中的同名候选无法凭名称区分时不代选。订阅查询失败时保留顶层记录。
+
+策略工作区和 `POST /api/v1/proxy-health/tests` 只接受当前快照中可检测的名称。
+服务端按快照选择 `/proxies/{name}/delay` 或订阅节点的
+`/providers/proxies/{provider}/{name}/healthcheck`，共用固定的检测目标和并发限制。
+策略页显示全部节点状态并允许
 Selector 即时切换；设备页仅显示当前出口摘要，打开选择器后才展开候选。该探测是网关
 Mac 上 mihomo 到检测地址的节点可达性，不是下游设备数据面证据。
 
