@@ -345,8 +345,9 @@ provider resolution; more specific names may win over wildcards. To standardize
 DNS across multiple subscriptions (or bypass unadaptable `system` resolvers and
 complex `nameserver-policy` entries), switch **Subscription DNS mode** to
 **Replace subscription DNS**. This discards subscription and overlay `dns`
-settings, keeps merged `hosts`, and uses default upstreams if `nameserver` is
-omitted. **Replacement applies to all subscriptions**, including after a switch
+settings and keeps merged `hosts`. Omitting `nameserver` uses `1.1.1.1` and
+`8.8.8.8` over unencrypted UDP port 53. Specify reachable upstreams if your
+network blocks or redirects those queries. **Replacement applies to all subscriptions**, including after a switch
 or refresh.
 
 Choose **Resolve in Custom DNS** on a conflicting source to preview your edits
@@ -357,7 +358,8 @@ source again if it changes during editing. If an older draft contains an empty
 
 With Mac system DNS on, Preview explains how `system` and `dhcp://system` are
 handled. If `respect-rules` or a node DNS policy requires a node resolver, the
-stopped gateway can temporarily use a configured direct IP upstream. Startup
+stopped gateway can temporarily use a configured direct IP upstream, including
+DoT or DoH with a literal IP and no query or fragment. Startup
 prefers the original Mac DNS when available. Supply explicit upstreams or use
 replacement if no safe node resolver exists, the primary list contains only
 system resolvers, or a resolver has parameters such as `system#PROXY`.

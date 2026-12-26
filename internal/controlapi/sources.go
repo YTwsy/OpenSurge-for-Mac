@@ -206,6 +206,7 @@ func (s *Server) decorateSourceStates(sources []Source) []Source {
 		result[i].Versions = append([]SourceVersion(nil), result[i].Versions...)
 		result[i].EffectiveInventory = result[i].Inventory
 		result[i].OverlayCompatible = overlayErr == nil
+		result[i].DNSConflict = false
 		result[i].SystemDNSAdaptations = nil
 		if overlayErr != nil {
 			result[i].OverlayValidation = overlayErr.Error()
@@ -222,6 +223,7 @@ func (s *Server) decorateSourceStates(sources []Source) []Source {
 			if cfgErr == nil && result[i].Kind == "mihomo_profile" {
 				if adaptations, dnsErr := mihomo.CheckComposedProfileDNS(cfg, []byte(composition.ProfileYAML)); dnsErr != nil {
 					result[i].OverlayCompatible = false
+					result[i].DNSConflict = true
 					result[i].OverlayValidation = dnsErr.Error()
 				} else if len(adaptations) > 0 {
 					result[i].SystemDNSAdaptations = adaptations

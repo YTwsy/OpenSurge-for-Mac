@@ -2157,12 +2157,17 @@ describe('OpenSurge app shell', () => {
     })
     window.history.replaceState({}, '', '/sources')
     render(<App />)
-    await userEvent.click(await screen.findByRole('button', { name: '前往自定义 DNS 处理' }))
+    await screen.findByText('DNS 配置冲突')
+    expect(screen.queryByText('附加配置冲突')).toBeNull()
+    await userEvent.click(screen.getByText('查看 DNS 冲突详情'))
+    expect(screen.getByText(target.overlay_validation)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '前往自定义 DNS 处理' }))
     expect(screen.getByText(/已移除仅含系统解析器的 fallback/)).toBeTruthy()
     expect(screen.getByText('正在预览「Other」的 DNS')).toBeTruthy()
     expect(screen.queryByText('校验并保存到下次启动')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '完全替代订阅 DNS' }))
     expect(screen.getByRole('note').textContent).toContain('对所有订阅生效')
+    expect(screen.getByText(/省略 dns.nameserver 时将使用 1.1.1.1 和 8.8.8.8/)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: '预览' }))
     await screen.findByText('最终 DNS 配置 · Other')
     expect(api.previewCustomDNS).toHaveBeenCalledWith(expect.objectContaining({ mode: 'replace' }), { id: target.id, name: target.name, digest: target.digest })
@@ -2171,6 +2176,20 @@ describe('OpenSurge app shell', () => {
     expect(screen.queryByText('最终 DNS 配置 · Other')).toBeNull()
     expect(api.applySource).not.toHaveBeenCalled()
     expect(api.saveCustomDNS).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('shows replacement default upstreams before applying only if omitted=%s', async omitted => {
+    vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [{ ...sourceForDNS(), applied: false }] })
+    vi.mocked(api.customDNS).mockResolvedValue(dnsForApp({
+      desired: false, uses_default_upstreams: omitted,
+      document: { schema_version: 1, enabled: true, mode: 'replace', yaml: omitted ? 'dns: {}' : 'dns: {nameserver: [9.9.9.9]}' },
+    }))
+    window.history.replaceState({}, '', '/sources#custom-dns')
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '校验并保存到下次启动' }))
+    const warning = within(screen.getByRole('dialog')).queryByText(/未指定 dns.nameserver，将使用 1.1.1.1 和 8.8.8.8/)
+    expect(Boolean(warning)).toBe(omitted)
+    expect(api.applySource).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('reapplies an active source for pending DNS enabled=%s and refreshes both states', async enabled => {

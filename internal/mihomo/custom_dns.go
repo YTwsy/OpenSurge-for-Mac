@@ -1022,10 +1022,10 @@ func customDomainRank(pattern, name string) string {
 	return string(rank)
 }
 
-func CustomDNSDraftSummary(doc CustomDNSDocument) (hosts, policies int, emptyNameserver bool) {
+func CustomDNSDraftSummary(doc CustomDNSDocument) (hosts, policies int, emptyNameserver, usesDefaultUpstreams bool) {
 	root, err := parseCustomDNS([]byte(doc.YAML))
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	if n := customValue(root, "hosts"); n != nil {
 		hosts = len(n.Content) / 2
@@ -1037,7 +1037,7 @@ func CustomDNSDraftSummary(doc CustomDNSDocument) (hosts, policies int, emptyNam
 		}
 	}
 	ns := customValue(dns, "nameserver")
-	return hosts, policies, ns != nil && len(ns.Content) == 0
+	return hosts, policies, ns != nil && len(ns.Content) == 0, ns == nil && EffectiveCustomDNSMode(doc) == CustomDNSModeReplace
 }
 
 // Preview/export never exposes proxy credentials or control-plane metadata.

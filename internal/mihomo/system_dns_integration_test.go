@@ -85,6 +85,11 @@ func TestSystemDNSRealCore(t *testing.T) {
 			})
 		}
 	}
+	for _, upstream := range []string{"tls://223.5.5.5", "https://[2001:db8::2]:8443/dns-query"} {
+		t.Run("encrypted-bootstrap/"+upstream, func(t *testing.T) {
+			run(t, fmt.Sprintf("dns:\n  nameserver: [%q]\n  proxy-server-nameserver: [system]\n  respect-rules: true\nrules: ['MATCH,DIRECT']\n", upstream), false, nil)
+		})
+	}
 	t.Run("independent-resolver", func(t *testing.T) {
 		upstream, lookups := controlledDNSFixture(t)
 		var connects atomic.Int32

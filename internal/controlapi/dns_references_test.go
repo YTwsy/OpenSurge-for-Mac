@@ -166,7 +166,7 @@ rules: ['MATCH,DIRECT']
 			strict = item
 		}
 	}
-	if strict.OverlayCompatible || !strings.Contains(strict.OverlayValidation, `dns.nameserver[0]="system"`) {
+	if strict.OverlayCompatible || !strict.DNSConflict || !strings.Contains(strict.OverlayValidation, `dns.nameserver[0]="system"`) {
 		t.Fatalf("expected early exact blocker on source card, got %+v", strict)
 	}
 	blockedPreviewResp := performAuthorized(server, http.MethodGet, "/api/v1/sources/"+blockedSource.ID+"/preview", nil)
@@ -208,7 +208,7 @@ rules: ['MATCH,DIRECT']
 			strict = item
 		}
 	}
-	if !strict.OverlayCompatible {
+	if !strict.OverlayCompatible || strict.DNSConflict {
 		t.Fatalf("replace mode did not unblock strict source: %+v", strict)
 	}
 	unblockedPreviewResp := performAuthorized(server, http.MethodGet, "/api/v1/sources/"+blockedSource.ID+"/preview", nil)
@@ -231,6 +231,7 @@ func TestSystemDNSNodeBootstrapSourceDiagnostics(t *testing.T) {
 		compatible bool
 	}{
 		{"direct", "1.1.1.1", true}, {"needs-proxy", "https://resolver.example/dns-query#PROXY", false},
+		{"dot", "tls://223.5.5.5", true}, {"doh", "https://223.5.5.5/dns-query", true},
 	} {
 		raw := "dns:\n  nameserver: [" + tc.ns + "]\n  respect-rules: true\n  proxy-server-nameserver: [system]\nrules: ['MATCH,DIRECT']\n"
 		source, err := server.importReader(tc.name, "mihomo_profile", "file:"+tc.name+".yaml", strings.NewReader(raw))

@@ -22,6 +22,32 @@ func customDNSTestDocument() mihomo.CustomDNSDocument {
 	return mihomo.CustomDNSDocument{SchemaVersion: 1, Enabled: true, YAML: "hosts: {nas.home.arpa: 192.0.2.8}\ndns: {fake-ip-filter: ['+.corp.example']}\n"}
 }
 
+func TestCustomDNSDefaultUpstreamWarning(t *testing.T) {
+	server := newTestServer(t)
+	for _, tc := range []struct {
+		mode, yaml string
+		want       bool
+	}{
+		{"merge", "dns: {}", false},
+		{"replace", "hosts: {example.org: 192.0.2.1}", true},
+		{"replace", "dns: {default-nameserver: [9.9.9.9]}", true},
+		{"replace", "dns: {nameserver: [9.9.9.9]}", false},
+	} {
+		_, revision, err := server.loadCustomDNS()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := mihomo.CustomDNSDocument{SchemaVersion: 1, Enabled: true, Mode: tc.mode, YAML: tc.yaml}
+		if err := server.store.saveCustomDNS(doc, revision); err != nil {
+			t.Fatal(err)
+		}
+		got, err := server.customDNSResponse()
+		if err != nil || got.UsesDefaultUpstreams != tc.want {
+			t.Fatalf("doc=%+v response=%+v err=%v", doc, got, err)
+		}
+	}
+}
+
 func TestCustomDNSStoreCASAndAPI(t *testing.T) {
 	server := newTestServer(t)
 	response := performAuthorized(server, http.MethodGet, "/api/v1/custom-dns", nil)

@@ -41,6 +41,10 @@ function sameCustomDNSDocument(left: CustomDNSDocument | null | undefined, right
     && left.yaml === right.yaml
 }
 
+export function DefaultUpstreamsWarning() {
+  return <p className="notice warn" role="alert">{t('未指定 dns.nameserver，将使用 1.1.1.1 和 8.8.8.8（明文 UDP 53）。若当前网络无法可靠访问这些地址，请填写可用的 DNS 上游。')}</p>
+}
+
 export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, applying = false, applyDisabled = false, loadError = '', onOpenNetwork, onCheckNetwork = onOpenNetwork, onDirtyChange, navigationRequest = 0, previewSource, previewSourceStale, onReturnToSource }: {
   saved: CustomDNSDraft | null
   onSaved: (value: CustomDNSDraft) => void | Promise<void>
@@ -157,7 +161,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
           <div>
             <strong>{t('订阅 DNS 处理方式')}</strong>
             <small>{t(activeMode === 'replace'
-              ? '丢弃订阅与全局附加配置中的 dns 区块，仅使用此处自定义 dns（未设 nameserver 时使用默认上游）；订阅 hosts 仍保留合并。'
+              ? '仅使用自定义 dns，继续合并订阅 hosts。省略 dns.nameserver 时将使用 1.1.1.1 和 8.8.8.8（明文 UDP 53）。'
               : '同名自定义项覆盖订阅与全局附加配置，未写项继续继承。')}</small>
           </div>
           <div className="segmented">
@@ -166,6 +170,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
           </div>
         </div>
         {activeMode === 'replace' && <p role="note" className="notice warn">{t('完全替代对所有订阅生效，切换或刷新订阅后仍将使用自定义 DNS。')}</p>}
+        {activeMode === 'replace' && !dirty && saved?.uses_default_upstreams && <DefaultUpstreamsWarning />}
         <div className="custom-dns-editor">
           <div className="custom-dns-editor-toolbar">
             <label htmlFor="custom-dns-yaml"><DNSIcon name="file" />{t('自定义 DNS YAML')}</label>

@@ -194,6 +194,37 @@ nameserver-policy:
 	})
 }
 
+func TestSystemDNSEncryptedBootstrap(t *testing.T) {
+	cfg := config.Default()
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	for _, upstream := range []string{"tls://223.5.5.5", "tls://[2001:db8::1]:8853", "https://223.5.5.5/dns-query", "https://[2001:db8::2]:8443/custom/path"} {
+		for _, field := range []string{"nameserver", "default-nameserver"} {
+			fields := fmt.Sprintf("respect-rules: true\nproxy-server-nameserver: [system]\n%s: [%q]\n", field, upstream)
+			got, changes, err := coordinateDNSResolvers(cfg, fields, nil)
+			if err != nil || len(changes) != 1 || changes[0].Effective != upstream || strings.Count(got, upstream) != 2 {
+				t.Errorf("%s: %s, %+v, %v", field, got, changes, err)
+			}
+			if parseDNSAddress(upstream).simple {
+				t.Errorf("encrypted upstream eligible for self DNS rewrite: %s", upstream)
+			}
+		}
+	}
+	for _, raw := range []string{
+		"tls://dns.example", "https://1.1.1.1/dns-query#Proxy", "https://1.1.1.1/?a=b", "tls://1.1.1.1#",
+		"https://user@1.1.1.1/", "tls://1.1.1.1/path", "https://1.1.1.1:0/", "tls://1.1.1.1:65536",
+		"tls://1.1.1.1:", "tls://[fe80::1%25en0]", "tls://[::ffff:127.0.0.1]", "https://198.18.0.2/dns-query",
+		"https://" + cfg.Gateway.LANIP + "/dns-query", "tls://114.114.114.114", "http://1.1.1.1/dns-query", "quic://1.1.1.1",
+	} {
+		root, err := decodeSingleYAMLMapping([]byte(fmt.Sprintf("nameserver: [%q]\n", raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := nodeBootstrapResolver(cfg, root); got != "" {
+			t.Errorf("unsafe bootstrap accepted: %q", got)
+		}
+	}
+}
+
 func TestSystemDNSNodeDependencies(t *testing.T) {
 	for _, dep := range []string{"respect-rules: true", "proxy-server-nameserver-policy: {'+.example': [9.9.9.9]}"} {
 		t.Run(dep, func(t *testing.T) {

@@ -119,7 +119,7 @@ func nodeBootstrapResolver(cfg config.Config, root *yaml.Node) string {
 			addr, err := netip.ParseAddr(raw)
 			if err != nil {
 				endpoint := parseDNSAddress(raw)
-				if !endpoint.simple || strings.ContainsAny(raw, "#?") {
+				if !endpoint.bootstrap {
 					continue
 				}
 				addr = endpoint.ip

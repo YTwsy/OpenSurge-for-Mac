@@ -386,6 +386,7 @@ type Source struct {
 	EffectiveInventory   Inventory                    `json:"effective_inventory"`
 	OverlayCompatible    bool                         `json:"overlay_compatible"`
 	OverlayValidation    string                       `json:"overlay_validation,omitempty"`
+	DNSConflict          bool                         `json:"dns_conflict"`
 	SystemDNSAdaptations []mihomo.SystemDNSAdaptation `json:"system_dns_adaptations,omitempty"`
 }
 

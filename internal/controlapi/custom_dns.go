@@ -19,14 +19,15 @@ import (
 var errCustomDNSRevision = errors.New("custom DNS changed while it was being edited; reload before saving")
 
 type CustomDNSResponse struct {
-	SchemaVersion   int                      `json:"schema_version"`
-	Revision        string                   `json:"revision"`
-	Document        mihomo.CustomDNSDocument `json:"document"`
-	Desired         bool                     `json:"desired"`
-	Applied         bool                     `json:"applied"`
-	Hosts           int                      `json:"hosts"`
-	Policies        int                      `json:"policies"`
-	EmptyNameserver bool                     `json:"empty_nameserver,omitempty"`
+	SchemaVersion        int                      `json:"schema_version"`
+	Revision             string                   `json:"revision"`
+	Document             mihomo.CustomDNSDocument `json:"document"`
+	Desired              bool                     `json:"desired"`
+	Applied              bool                     `json:"applied"`
+	Hosts                int                      `json:"hosts"`
+	Policies             int                      `json:"policies"`
+	EmptyNameserver      bool                     `json:"empty_nameserver,omitempty"`
+	UsesDefaultUpstreams bool                     `json:"uses_default_upstreams,omitempty"`
 }
 
 type CustomDNSPreview struct {
@@ -115,8 +116,11 @@ func (s *Server) customDNSResponse() (CustomDNSResponse, error) {
 	if err != nil {
 		return CustomDNSResponse{}, err
 	}
-	hosts, policies, empty := mihomo.CustomDNSDraftSummary(doc)
-	response := CustomDNSResponse{SchemaVersion: SchemaVersion, Revision: revision, Document: doc, Hosts: hosts, Policies: policies, EmptyNameserver: empty}
+	hosts, policies, empty, defaults := mihomo.CustomDNSDraftSummary(doc)
+	response := CustomDNSResponse{
+		SchemaVersion: SchemaVersion, Revision: revision, Document: doc, Hosts: hosts, Policies: policies,
+		EmptyNameserver: empty, UsesDefaultUpstreams: defaults,
+	}
 	cfg, err := config.LoadRuntime(s.configPath)
 	if err == nil {
 		response.Desired = cfg.Mihomo.ProfileCustomDNSDigest == mihomo.CustomDNSDigest(doc)

@@ -117,7 +117,11 @@ or disable them. An enabled candidate with an empty list is rejected.
 
 Source library compatibility checks and source previews also surface DNS
 coordination conflicts (with exact field paths) and automatic `system` resolver
-adaptations before application; blocked previews return HTTP 422 together with
+adaptations before application. The source card distinguishes DNS blockers using
+`dns_conflict` and retains the precise diagnostic in `overlay_validation`. A saved
+replacement draft with omitted primary servers reports `uses_default_upstreams`
+so the editor and apply dialog can warn about unencrypted UDP port 53.
+Blocked previews return HTTP 422 together with
 source/effective YAML diagnostics so users can inspect the conflicting fields.
 
 Fake-IP filtering is mode dependent. The inherited default mode is `blacklist`.
