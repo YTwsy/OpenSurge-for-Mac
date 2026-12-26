@@ -323,6 +323,24 @@ func TestVisibleProxyGroupsHidesLocalRoutingInternals(t *testing.T) {
 	}
 }
 
+func TestVisibleProxyGroupsPreserveMemberIdentityAndUDP(t *testing.T) {
+	const name = " HK "
+	groups := VisibleProxyGroups([]ProxyGroup{{
+		Name: "Main", Selected: LocalRoutingGlobalGroup, SelectedProbeID: "hidden",
+		Options:        []string{LocalRoutingGlobalGroup, name, name, "HK"},
+		OptionProbeIDs: []string{"hidden", "first", "second", ""},
+	}})
+	g := groups[0]
+	if g.SelectedProbeID != "" || !slices.Equal(g.OptionProbeIDs, []string{"first", "second", ""}) ||
+		g.selectionKey(name) != "first" || g.selectionKey("HK") != "HK" {
+		t.Fatalf("filtered group lost member identity: %+v", g)
+	}
+	health := []ProxyHealth{{Name: name, ProbeID: "second", UDP: true}, {Name: name, ProbeID: "first"}, {Name: "HK", UDP: true}}
+	if proxySupportsUDP(health, g.selectionKey(name)) || !proxySupportsUDP(health, g.selectionKey("HK")) {
+		t.Fatal("UDP must match the actual selected leaf")
+	}
+}
+
 func TestVisibleProxyHealthHidesLocalRoutingInternals(t *testing.T) {
 	proxies := VisibleProxyHealth([]ProxyHealth{
 		{Name: LocalRoutingTCPGroup},

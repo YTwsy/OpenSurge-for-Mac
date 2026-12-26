@@ -254,6 +254,42 @@ func TestProxyHealthResolvesOnlyUnambiguousMissingGroupMembers(t *testing.T) {
 	}
 }
 
+func TestProxyHealthKeepsTopLevelAndOnlyVerifiedProviderRoutes(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.Path {
+		case "/proxies":
+			body = `{"proxies":{
+				"local":{"type":"Http"},
+				"Main":{"type":"Selector","all":["local","local","stale","repeated","unscoped"],"allProviders":["","A","missing","A",""]},
+				"Bad":{"type":"Selector","all":["truncated","other"],"allProviders":["A"]}
+			}}`
+		case "/providers/proxies":
+			body = `{"providers":{"A":{"proxies":[
+				{"name":"local","type":"Trojan"},{"name":"stale","type":"Http"},
+				{"name":"repeated","type":"Http"},{"name":"repeated","type":"Http"},
+				{"name":"unscoped","type":"Http"},{"name":"truncated","type":"Http"}
+			]}}}`
+		default:
+			t.Fatalf("unexpected request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	snapshot, err := fetchProxyHealthWithClient(t.Context(), config.Default(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := map[string]ProxyHealth{}
+	for _, node := range snapshot.Proxies {
+		nodes[node.ProbeKey()] = node
+	}
+	scoped := nodes[providerMember{"A", "local"}.probeID()]
+	if len(snapshot.Proxies) != 4 || nodes["local"].Type != "Http" || nodes["local"].providerOnly ||
+		!scoped.providerOnly || scoped.Type != "Trojan" || scoped.Provider != "A" {
+		t.Fatalf("misidentified member: %+v", snapshot.Proxies)
+	}
+}
+
 func TestProxyHealthKeepsTopLevelNodesWhenProvidersUnavailable(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/providers/proxies" {

@@ -1,5 +1,27 @@
-import type { ProxyHealthEntry } from './types'
+import type { ProxyGroup, ProxyHealthEntry } from './types'
 import { t } from './i18n'
+
+export function probeKey(node: { name: string; probe_id?: string }) {
+  return node.probe_id || node.name
+}
+
+export type GroupMember = { name: string; key: string; selected: boolean; shadowed: boolean }
+
+// Keep the controller's exact name for selection and its provider-scoped ID
+// for tests. A selector always chooses the first occurrence of a given name.
+export function groupMembers(group: ProxyGroup) {
+  const keys = new Set<string>()
+  const names = new Set<string>()
+  const members: GroupMember[] = []
+  for (const [index, name] of group.options.entries()) {
+    const key = group.option_probe_ids?.[index] || name
+    if (keys.has(key)) continue
+    members.push({ name, key, shadowed: names.has(name), selected: key === (group.selected_probe_id || group.selected) })
+    keys.add(key)
+    names.add(name)
+  }
+  return members
+}
 
 export function healthLabel(health: ProxyHealthEntry | undefined, testing = false) {
   if (testing) return t('检测中…')

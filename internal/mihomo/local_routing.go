@@ -71,9 +71,9 @@ func VisibleProxyGroups(groups []ProxyGroup) []ProxyGroup {
 		if IsLocalRoutingGroup(group.Name) {
 			continue
 		}
-		group.Options = visiblePolicyNames(group.Options)
+		group = visibleGroupOptions(group)
 		if IsLocalRoutingGroup(group.Selected) {
-			group.Selected = ""
+			group.Selected, group.SelectedProbeID = "", ""
 		}
 		visible = append(visible, group)
 	}
@@ -87,7 +87,7 @@ func VisibleProxyHealth(proxies []ProxyHealth) []ProxyHealth {
 			continue
 		}
 		if IsLocalRoutingGroup(proxy.Selected) {
-			proxy.Selected = ""
+			proxy.Selected, proxy.SelectedProbeID = "", ""
 		}
 		visible = append(visible, proxy)
 	}
@@ -114,14 +114,33 @@ func VisibleProviders(snapshot ProvidersSnapshot) ProvidersSnapshot {
 	return snapshot
 }
 
-func visiblePolicyNames(names []string) []string {
-	visible := make([]string, 0, len(names))
-	for _, name := range names {
-		if !IsLocalRoutingGroup(name) {
-			visible = append(visible, name)
+func visibleGroupOptions(group ProxyGroup) ProxyGroup {
+	visible := make([]string, 0, len(group.Options))
+	var ids []string
+	for i, name := range group.Options {
+		if IsLocalRoutingGroup(name) {
+			continue
+		}
+		visible = append(visible, name)
+		if len(group.OptionProbeIDs) == len(group.Options) {
+			ids = append(ids, group.OptionProbeIDs[i])
 		}
 	}
-	return visible
+	group.Options, group.OptionProbeIDs = visible, ids
+	return group
+}
+
+// Mihomo's selector resolves duplicate names to the first matching member.
+func (group ProxyGroup) selectionKey(name string) string {
+	for i, option := range group.Options {
+		if option == name {
+			if i < len(group.OptionProbeIDs) && group.OptionProbeIDs[i] != "" {
+				return group.OptionProbeIDs[i]
+			}
+			break
+		}
+	}
+	return name
 }
 
 func FetchLocalRouting(ctx context.Context, cfg config.Config) (LocalRoutingSnapshot, error) {
@@ -151,7 +170,7 @@ func SetLocalRouting(ctx context.Context, cfg config.Config, mode, globalPolicy 
 	}
 	globalGroup, globalOK := proxyGroupByName(groups, LocalRoutingGlobalGroup)
 
-	selectedGlobal := strings.TrimSpace(globalPolicy)
+	selectedGlobal := globalPolicy
 	if selectedGlobal == "" && globalOK {
 		selectedGlobal = globalGroup.Selected
 	}
@@ -172,7 +191,7 @@ func SetLocalRouting(ctx context.Context, cfg config.Config, mode, globalPolicy 
 		tcpTarget = LocalRoutingGlobalGroup
 		udpTarget = LocalRoutingGlobalGroup
 		health, healthErr := FetchProxyHealth(ctx, cfg)
-		if healthErr != nil || !proxySupportsUDP(health.Proxies, selectedGlobal) {
+		if healthErr != nil || !proxySupportsUDP(health.Proxies, globalGroup.selectionKey(selectedGlobal)) {
 			udpTarget = "REJECT"
 		}
 	}
@@ -241,7 +260,7 @@ func localRoutingSnapshot(cfg config.Config, groups []ProxyGroup) LocalRoutingSn
 	udp, udpOK := proxyGroupByName(groups, LocalRoutingUDPGroup)
 	global, globalOK := proxyGroupByName(groups, LocalRoutingGlobalGroup)
 	if globalOK {
-		copy := global
+		copy := visibleGroupOptions(global)
 		snapshot.GlobalGroup = &copy
 		snapshot.AvailableModes = append(snapshot.AvailableModes, LocalRoutingModeGlobal)
 	}
@@ -390,7 +409,7 @@ func proxyGroupHasOption(group ProxyGroup, option string) bool {
 
 func proxySupportsUDP(proxies []ProxyHealth, name string) bool {
 	for _, proxy := range proxies {
-		if proxy.Name == name {
+		if proxy.ProbeKey() == name {
 			return proxy.UDP
 		}
 	}

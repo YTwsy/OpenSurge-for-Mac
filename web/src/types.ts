@@ -54,7 +54,14 @@ export type DoctorRunStatus = {
   completed_at?: string
 }
 export type Lease = { ip: string; mac: string; hostname?: string; registered_name?: string; expires_at: string; online: boolean }
-export type ProxyGroup = { name: string; type: string; selected: string; options: string[] }
+export type ProxyGroup = {
+  name: string
+  type: string
+  selected: string
+  selected_probe_id?: string
+  options: string[]
+  option_probe_ids?: string[]
+}
 export type LocalRoutingMode = 'rule' | 'global' | 'direct'
 export type LocalRouting = {
   schema_version: number
@@ -68,6 +75,8 @@ export type LocalRouting = {
   warning?: string
 }
 export type ProxyHealthEntry = {
+  probe_id?: string
+  selected_probe_id?: string
   name: string
   display_name?: string
   role?: 'tailnet' | 'exit_node'
@@ -85,7 +94,7 @@ export type ProxyHealthSnapshot = { schema_version: number; test_url: string; pr
 export type ProxyHealthTestResponse = {
   schema_version: number
   test_url: string
-  results: Array<{ name: string; status: ProxyHealthEntry['status']; delay_ms?: number; tested_at: string; test_url: string; error?: string }>
+  results: Array<{ name: string; probe_id?: string; status: ProxyHealthEntry['status']; delay_ms?: number; tested_at: string; test_url: string; error?: string }>
 }
 export type PolicyWorkspaceRequest =
   | { action: 'read' }

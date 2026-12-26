@@ -3,6 +3,7 @@ package mihomo
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,10 +41,13 @@ type runtimeConfigResponse struct {
 }
 
 type ProxyGroup struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Selected string   `json:"selected"`
-	Options  []string `json:"options"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	Selected        string   `json:"selected"`
+	Options         []string `json:"options"`
+	SelectedProbeID string   `json:"selected_probe_id,omitempty"`
+	// Parallel to Options. Empty entries use the original top-level name.
+	OptionProbeIDs []string `json:"option_probe_ids,omitempty"`
 }
 
 const (
@@ -60,24 +64,34 @@ type ProxyHealthSnapshot struct {
 }
 
 type ProxyHealth struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name,omitempty"`
-	Type        string `json:"type"`
-	Role        string `json:"role,omitempty"`
-	Selected    string `json:"selected,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-	UDP         bool   `json:"udp"`
-	Status      string `json:"status"`
-	DelayMS     int    `json:"delay_ms,omitempty"`
-	TestedAt    string `json:"tested_at,omitempty"`
-	Probeable   bool   `json:"probeable"`
+	ProbeID         string `json:"probe_id,omitempty"`
+	SelectedProbeID string `json:"selected_probe_id,omitempty"`
+	Name            string `json:"name"`
+	DisplayName     string `json:"display_name,omitempty"`
+	Type            string `json:"type"`
+	Role            string `json:"role,omitempty"`
+	Selected        string `json:"selected,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	UDP             bool   `json:"udp"`
+	Status          string `json:"status"`
+	DelayMS         int    `json:"delay_ms,omitempty"`
+	TestedAt        string `json:"tested_at,omitempty"`
+	Probeable       bool   `json:"probeable"`
 
 	// Only the controller snapshot determines the probe route. A top-level
 	// proxy may also carry provider metadata.
 	providerOnly bool
 }
 
+func (p ProxyHealth) ProbeKey() string {
+	if p.ProbeID != "" {
+		return p.ProbeID
+	}
+	return p.Name
+}
+
 type ProxyDelayResult struct {
+	ProbeID  string `json:"probe_id,omitempty"`
 	Name     string `json:"name"`
 	Status   string `json:"status"`
 	DelayMS  int    `json:"delay_ms,omitempty"`
@@ -135,14 +149,16 @@ type RuleProvider struct {
 }
 
 type proxyRecord struct {
-	Name     string               `json:"name"`
-	Type     string               `json:"type"`
-	Now      string               `json:"now"`
-	All      []string             `json:"all"`
-	Provider string               `json:"provider"`
-	UDP      bool                 `json:"udp"`
-	Alive    *bool                `json:"alive"`
-	History  []proxyHistoryRecord `json:"history"`
+	NowProvider  string               `json:"nowProvider"`
+	AllProviders []string             `json:"allProviders"`
+	Name         string               `json:"name"`
+	Type         string               `json:"type"`
+	Now          string               `json:"now"`
+	All          []string             `json:"all"`
+	Provider     string               `json:"provider"`
+	UDP          bool                 `json:"udp"`
+	Alive        *bool                `json:"alive"`
+	History      []proxyHistoryRecord `json:"history"`
 }
 
 type proxyHistoryRecord struct {
@@ -362,16 +378,53 @@ func fetchProxyGroupsWithClient(ctx context.Context, cfg config.Config, client *
 			proxy.Name = name
 		}
 		groups = append(groups, ProxyGroup{
-			Name:     proxy.Name,
-			Type:     proxy.Type,
-			Selected: proxy.Now,
-			Options:  proxy.All,
+			Name:            proxy.Name,
+			Type:            proxy.Type,
+			Selected:        proxy.Now,
+			Options:         proxy.All,
+			OptionProbeIDs:  proxy.optionProbeIDs(),
+			SelectedProbeID: providerMember{proxy.NowProvider, proxy.Now}.probeID(),
 		})
 	}
 	sort.Slice(groups, func(i, j int) bool {
 		return groups[i].Name < groups[j].Name
 	})
 	return groups, nil
+}
+
+// A provider refresh may reorder members. Identify a probe by the exact
+// provider and name, never by the position or a client-supplied route.
+type providerMember struct {
+	provider, name string
+}
+
+func (m providerMember) probeID() string {
+	if m.provider == "" {
+		return ""
+	}
+	encoded, _ := json.Marshal([2]string{m.provider, m.name})
+	return fmt.Sprintf("provider:%x", sha256.Sum256(encoded))
+}
+
+func (p proxyRecord) member(i int) providerMember {
+	m := providerMember{name: p.All[i]}
+	if len(p.AllProviders) == len(p.All) {
+		m.provider = p.AllProviders[i]
+	}
+	return m
+}
+
+func (p proxyRecord) optionProbeIDs() []string {
+	var ids []string
+	for i := range p.All {
+		if id := p.member(i).probeID(); id != "" {
+			if ids == nil {
+				ids = make([]string, len(p.All))
+			}
+			ids[i] = id
+		}
+	}
+	return ids
 }
 
 func fetchProxyHealthWithClient(ctx context.Context, cfg config.Config, client *http.Client) (ProxyHealthSnapshot, error) {
@@ -381,54 +434,76 @@ func fetchProxyHealthWithClient(ctx context.Context, cfg config.Config, client *
 	}
 
 	proxies := make([]ProxyHealth, 0, len(body.Proxies))
-	missing := make(map[string]bool)
+	wanted := make(map[providerMember]bool)
 	for name, proxy := range body.Proxies {
 		if proxy.Name == "" {
 			proxy.Name = name
 		}
 		proxies = append(proxies, proxyHealthFromRecord(cfg, proxy, false))
-		for _, option := range proxy.All {
-			if _, exists := body.Proxies[option]; !exists && option != "" {
-				missing[option] = true
+		for i, option := range proxy.All {
+			member := proxy.member(i)
+			_, topLevel := body.Proxies[option]
+			// Only legacy controllers omit allProviders entirely. An empty
+			// origin or a malformed array cannot identify a subscription.
+			if option != "" && !IsLocalRoutingGroup(option) && (member.provider != "" || (proxy.AllProviders == nil && !topLevel)) {
+				wanted[member] = true
 			}
 		}
 	}
-	// /proxies lists group members by name, but omits provider-only leaves.
-	// A provider outage should not hide ordinary nodes or block selection.
-	if len(missing) > 0 {
+	// /proxies lists group members, but omits provider-only leaves. A
+	// provider outage should not hide ordinary nodes or block selection.
+	if len(wanted) > 0 {
 		providers, err := fetchProxyProviderRecords(ctx, cfg, client)
 		if ctx.Err() != nil {
 			return ProxyHealthSnapshot{}, ctx.Err()
 		}
 		if err == nil {
-			for _, proxy := range resolveProviderMembers(missing, providers) {
-				proxies = append(proxies, proxyHealthFromRecord(cfg, proxy, true))
+			for member, proxy := range resolveProviderMembers(wanted, providers) {
+				health := proxyHealthFromRecord(cfg, proxy, true)
+				health.ProbeID = member.probeID()
+				proxies = append(proxies, health)
 			}
 		}
 	}
-	sort.Slice(proxies, func(i, j int) bool { return proxies[i].Name < proxies[j].Name })
+	sort.Slice(proxies, func(i, j int) bool {
+		if proxies[i].Name == proxies[j].Name {
+			return proxies[i].ProbeID < proxies[j].ProbeID
+		}
+		return proxies[i].Name < proxies[j].Name
+	})
 	return ProxyHealthSnapshot{TestURL: DefaultProxyDelayTestURL, Proxies: proxies}, nil
 }
 
-func resolveProviderMembers(missing map[string]bool, providers map[string]proxyProviderRecord) map[string]proxyRecord {
-	resolved := make(map[string]proxyRecord, len(missing))
+func resolveProviderMembers(wanted map[providerMember]bool, providers map[string]proxyProviderRecord) map[providerMember]proxyRecord {
+	resolved := make(map[providerMember]proxyRecord, len(wanted))
+	// Mixed snapshots must not infer a second, unscoped route for a
+	// known provider member, even if another provider lists the same name.
+	for member := range wanted {
+		if member.provider != "" {
+			delete(wanted, providerMember{name: member.name})
+		}
+	}
 	for name, provider := range providers {
 		if name == "" || IsLocalRoutingGroup(name) || strings.EqualFold(provider.VehicleType, "Compatible") {
 			continue
 		}
 		for _, proxy := range provider.Proxies {
-			if !missing[proxy.Name] {
-				continue
+			member := providerMember{provider: name, name: proxy.Name}
+			if !wanted[member] {
+				// Older cores only report names. Accept a unique match, but
+				// never substitute another subscription for a scoped member.
+				member.provider = ""
+				if !wanted[member] {
+					continue
+				}
 			}
-			if _, duplicate := resolved[proxy.Name]; duplicate {
-				// Group options carry no provider ID. Never guess which of
-				// several identically named nodes should receive the probe.
-				delete(resolved, proxy.Name)
-				delete(missing, proxy.Name)
+			if _, duplicate := resolved[member]; duplicate {
+				delete(resolved, member)
+				delete(wanted, member)
 				continue
 			}
 			proxy.Provider = name
-			resolved[proxy.Name] = proxy
+			resolved[member] = proxy
 		}
 	}
 	return resolved
@@ -436,16 +511,17 @@ func resolveProviderMembers(missing map[string]bool, providers map[string]proxyP
 
 func proxyHealthFromRecord(cfg config.Config, proxy proxyRecord, providerOnly bool) ProxyHealth {
 	health := ProxyHealth{
-		Name:         proxy.Name,
-		Type:         proxy.Type,
-		Selected:     proxy.Now,
-		Provider:     proxy.Provider,
-		UDP:          proxy.UDP,
-		Status:       "untested",
-		Probeable:    proxyIsProbeable(proxy.Type),
-		providerOnly: providerOnly,
+		SelectedProbeID: providerMember{proxy.NowProvider, proxy.Now}.probeID(),
+		Name:            proxy.Name,
+		Type:            proxy.Type,
+		Selected:        proxy.Now,
+		Provider:        proxy.Provider,
+		UDP:             proxy.UDP,
+		Status:          "untested",
+		Probeable:       proxyIsProbeable(proxy.Type),
+		providerOnly:    providerOnly,
 	}
-	if health.Name == config.TailscaleProxyName && cfg.Tailscale.Enabled {
+	if !providerOnly && health.Name == config.TailscaleProxyName && cfg.Tailscale.Enabled {
 		health.DisplayName = cfg.Tailscale.DisplayName
 		health.Type = "Tailscale"
 		health.Role = "tailnet"
@@ -456,7 +532,7 @@ func proxyHealthFromRecord(cfg config.Config, proxy proxyRecord, providerOnly bo
 			health.Status = "available_on_demand"
 		}
 	}
-	if health.Name == config.TailscaleExitGroupName && cfg.Tailscale.Enabled && cfg.Tailscale.ExitNode != "" {
+	if !providerOnly && health.Name == config.TailscaleExitGroupName && cfg.Tailscale.Enabled && cfg.Tailscale.ExitNode != "" {
 		health.DisplayName = cfg.Tailscale.DisplayName + " · Exit Node"
 		health.Role = "exit_node"
 	}
@@ -507,7 +583,7 @@ func fetchProxiesWithClient(ctx context.Context, cfg config.Config, client *http
 }
 
 func measureProxyDelayWithClient(ctx context.Context, cfg config.Config, client *http.Client, proxy ProxyHealth, testURL string, timeout time.Duration) ProxyDelayResult {
-	result := ProxyDelayResult{Name: proxy.Name, Status: "unreachable", TestedAt: time.Now().UTC().Format(time.RFC3339), TestURL: testURL}
+	result := ProxyDelayResult{Name: proxy.Name, ProbeID: proxy.ProbeID, Status: "unreachable", TestedAt: time.Now().UTC().Format(time.RFC3339), TestURL: testURL}
 	query := url.Values{}
 	query.Set("url", testURL)
 	query.Set("timeout", fmt.Sprintf("%d", timeout.Milliseconds()))

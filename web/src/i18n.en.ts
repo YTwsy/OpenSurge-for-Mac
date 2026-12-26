@@ -566,6 +566,7 @@ export const englishMessages: Record<string, string> = {
   '搜索出口': 'Search outlets',
   '搜索节点或策略组': 'Search nodes or policy groups',
   '检测候选': 'Test candidates',
+  '同名节点可分别检测。此策略组按名称切换，只能选择同名的第一项。': 'You can test each node separately. This group selects by name, so only the first node with a given name can be selected.',
   '当前链路 → {{selected}}': 'Current path → {{selected}}',
   '策略候选': 'Policy candidates',
   '没有匹配的出口': 'No matching outlets',

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { LocalRouting, LocalRoutingMode, ProxyHealthEntry } from '../types'
-import { policyDisplayName } from '../policyDisplay'
+import { policyMemberLabel } from '../policyDisplay'
 import { ConnectionRefreshControl } from './ConnectionRefreshControl'
 import type { ConnectionRefreshSuggestion } from './ConnectionRefreshPrompts'
 import { OutletSummary } from './OutletSummary'
@@ -66,7 +66,7 @@ export function LocalRoutingCard({
       const changed = previous?.mode !== updated.mode || (updated.mode === 'global' && previous?.global_group?.selected !== updated.global_group?.selected)
       if (changed) {
         const selection = updated.mode === 'global' && updated.global_group
-          ? policyDisplayName(updated.global_group.selected, healthByName.get(updated.global_group.selected))
+          ? policyMemberLabel(updated.global_group.selected, healthByName.get(updated.global_group.selected_probe_id || updated.global_group.selected))
           : t(modeDetails[updated.mode].label)
         onSuggestConnectionRefresh?.({ key: 'gateway_local', scope: 'gateway_local', subject: t('Mac 本机'), selection })
       }

@@ -417,7 +417,10 @@ recovery state active until the network has actually been restored.
 - **策略** (Policies) shows the final composed policies, lets you select members
   of manual groups, and tests proxy latency while the gateway is stopped. While
   it is running, the page manages the actually applied Selectors, and changes
-  take effect immediately.
+  take effect immediately. Nodes with the same name from different providers show
+  separate sources and latencies. Search by provider and use **检测当前视图**
+  to test only the filtered results. A manual group selects the first matching
+  name. Give each provider a distinct node prefix to select those nodes separately.
 - **连通性** (Connectivity) shows latency, matched rules, and egress chains
   through the applied configuration and current local-Mac mode. It does not
   represent a downstream-device path.

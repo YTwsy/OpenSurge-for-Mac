@@ -537,16 +537,9 @@ func runPolicyWorkspace(ctx context.Context, configPath string, input PolicyWork
 		}
 		health.Proxies = mihomo.VisibleProxyHealth(health.Proxies)
 		if input.Request.Action == "test" {
-			available := make(map[string]mihomo.ProxyHealth)
-			for _, proxy := range health.Proxies {
-				available[proxy.Name] = proxy
-			}
-			names := uniqueProxyNames(input.Request.Names)
-			for _, name := range names {
-				proxy, ok := available[name]
-				if !ok || !proxy.Probeable {
-					return fmt.Errorf("node is unavailable or cannot be tested")
-				}
+			names, available := resolveProxyTests(health.Proxies, uniqueProxyNames(input.Request.Names))
+			if available == nil {
+				return fmt.Errorf("node is unavailable or cannot be tested")
 			}
 			response.Results = measurePolicyWorkspaceNodes(ctx, names, func(ctx context.Context, name string) mihomo.ProxyDelayResult {
 				proxy := available[name]

@@ -66,16 +66,10 @@ func (s *Server) handleProxyHealthTests(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	snapshot.Proxies = mihomo.VisibleProxyHealth(snapshot.Proxies)
-	available := make(map[string]mihomo.ProxyHealth, len(snapshot.Proxies))
-	for _, proxy := range snapshot.Proxies {
-		available[proxy.Name] = proxy
-	}
-	for _, name := range names {
-		proxy, exists := available[name]
-		if !exists || !proxy.Probeable {
-			writeError(w, http.StatusUnprocessableEntity, "invalid_proxy_names", "one or more proxies are unavailable or cannot be tested")
-			return
-		}
+	names, available := resolveProxyTests(snapshot.Proxies, names)
+	if available == nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_proxy_names", "one or more proxies are unavailable or cannot be tested")
+		return
 	}
 
 	results := make([]mihomo.ProxyDelayResult, len(names))
@@ -107,12 +101,45 @@ func proxyHealthProbe(proxy mihomo.ProxyHealth, defaultURL string) (string, time
 	return defaultURL, 5 * time.Second
 }
 
+// Resolve only against the live, visible snapshot. Older clients may send
+// the exact name for a unique provider leaf. Never pick a provider by order.
+func resolveProxyTests(proxies []mihomo.ProxyHealth, requested []string) ([]string, map[string]mihomo.ProxyHealth) {
+	available := make(map[string]mihomo.ProxyHealth, len(proxies))
+	aliases := make(map[string]string)
+	for _, proxy := range proxies {
+		key := proxy.ProbeKey()
+		if _, exists := available[key]; exists {
+			// A literal user name colliding with a probe ID is ambiguous.
+			available[key] = mihomo.ProxyHealth{}
+		} else {
+			available[key] = proxy
+		}
+		if proxy.ProbeID != "" {
+			if _, seen := aliases[proxy.Name]; seen {
+				aliases[proxy.Name] = ""
+			} else {
+				aliases[proxy.Name] = key
+			}
+		}
+	}
+	keys := make([]string, 0, len(requested))
+	for _, key := range requested {
+		if _, exists := available[key]; !exists {
+			key = aliases[key]
+		}
+		if key == "" || !available[key].Probeable {
+			return nil, nil
+		}
+		keys = append(keys, key)
+	}
+	return uniqueProxyNames(keys), available
+}
+
 func uniqueProxyNames(values []string) []string {
 	seen := make(map[string]struct{}, len(values))
 	names := make([]string, 0, len(values))
-	for _, value := range values {
-		name := strings.TrimSpace(value)
-		if name == "" {
+	for _, name := range values {
+		if strings.TrimSpace(name) == "" {
 			continue
 		}
 		if _, exists := seen[name]; exists {
