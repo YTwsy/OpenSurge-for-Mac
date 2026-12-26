@@ -37,6 +37,12 @@ before forwarding. Session/bootstrap endpoints, foreign origins and redirects ar
 Desktop bindings remain limited to explicit capabilities: never expose general shell
 execution or bind gateway managers into the GUI process.
 
+For local profile imports the desktop renderer serializes the multipart form
+to an in-memory buffer before sending it over the custom scheme. The body and
+boundary come from the same Fetch serializer. This preserves the original YAML
+bytes and avoids relying on a file-backed request stream. Browser uploads use
+FormData directly. Both use the existing 10 MiB source limit and draft validation.
+
 Custom DNS exports use the authenticated `save-dns-file` capability. It accepts
 only the two fixed suggested YAML filenames and at most 2 MiB of text; a native
 Save dialog chooses the actual destination. Import/normalization remains in the

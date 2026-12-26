@@ -102,6 +102,7 @@ const english: Record<string, string> = {
   '覆盖前': 'Before override',
   '覆盖后': 'After override',
   '文件不能超过 2 MiB。': 'Files must not exceed 2 MiB.',
+  '文件不能超过 10 MiB。': 'Files must not exceed 10 MiB.',
   '文件必须使用 UTF-8 编码。': 'Files must use UTF-8 encoding.',
   '语言': 'Language',
   '界面语言': 'Interface language',

@@ -111,11 +111,20 @@ export const api = {
   skipClientValidation: () => request('/api/v1/recovery/client-validation-skip', { method: 'POST', body: JSON.stringify({ skip_confirmed: true }) }),
   sources: () => request<{ revision: string; sources: Source[] }>('/api/v1/sources'),
   importURL: (name: string, url: string) => request<Source>('/api/v1/sources', { method: 'POST', body: JSON.stringify({ name, kind: 'mihomo_profile', url }) }),
-  importFile: (file: File) => {
+  importFile: async (file: File) => {
+    if (file.size > 10 * 1024 * 1024) throw new Error(t('文件不能超过 10 MiB。'))
     const data = new FormData()
     data.set('file', file)
     data.set('name', file.name)
     data.set('kind', 'mihomo_profile')
+    if (isDesktop()) {
+      // A file-backed FormData stream can arrive empty over Wails' custom
+      // URL scheme. Materialize the bytes and matching boundary together.
+      const encoded = new Response(data)
+      return request<Source>('/api/v1/sources', {
+        method: 'POST', headers: { 'Content-Type': encoded.headers.get('Content-Type')! }, body: await encoded.arrayBuffer(),
+      })
+    }
     return request<Source>('/api/v1/sources', { method: 'POST', body: data })
   },
   refreshSource: (id: string) => request<Source>(`/api/v1/sources/${id}/refresh`, { method: 'POST' }),
