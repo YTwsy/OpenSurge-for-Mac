@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/gateway"
+	"open-mihomo-gateway/internal/macosnetwork"
 	"open-mihomo-gateway/internal/mihomo"
 	"open-mihomo-gateway/internal/runtime"
 )
@@ -238,7 +240,13 @@ func (s *Server) customDNSPreviewInput(id, digest string) (PolicyWorkspaceInput,
 // accepts a draft snapshot, never a caller-selected base/runtime/output path,
 // and returns only the DNS sections already exposed by the preview endpoint.
 // No prepared engine, desired config, recovery record or network is changed.
-func previewCustomDNS(ctx context.Context, configPath string, input PolicyWorkspaceInput) (preview CustomDNSPreview, err error) {
+func previewCustomDNS(ctx context.Context, configPath string, input PolicyWorkspaceInput) (CustomDNSPreview, error) {
+	return previewCustomDNSWith(ctx, configPath, input, gateway.WithDNSPreview)
+}
+
+type dnsPreviewConfig func(context.Context, config.Config) config.Config
+
+func previewCustomDNSWith(ctx context.Context, configPath string, input PolicyWorkspaceInput, withDNS dnsPreviewConfig) (preview CustomDNSPreview, err error) {
 	if input.Request.Action != "read" || input.Request.Group != "" || input.Request.Policy != "" || len(input.Request.Names) != 0 || input.CustomDNS == nil {
 		return preview, fmt.Errorf("custom DNS preview requires a read-only draft snapshot")
 	}
@@ -263,7 +271,7 @@ func previewCustomDNS(ctx context.Context, configPath string, input PolicyWorksp
 			return err
 		}
 		defer os.RemoveAll(temporary)
-		preview = composeCustomDNSPreview(cfg, input, temporary)
+		preview = composeCustomDNSPreview(withDNS(ctx, cfg), input, temporary)
 		return ctx.Err()
 	})
 	return preview, err
@@ -376,4 +384,45 @@ func (s *Server) composeDNSDraft(source []byte, overlay mihomo.ProfileOverlayDoc
 	}
 	custom, err := mihomo.ComposeCustomDNS([]byte(composed.ProfileYAML), doc)
 	return custom.ProfileOverlayComposition, err
+}
+
+// Check exactly the saved source and draft combination used by Start. This
+// must remain read-only and must never gate stop, discard or recovery actions.
+func (s *Server) takeoverDNS(ctx context.Context, cfg config.Config) (CustomDNSPreview, error) {
+	input, err := s.policyWorkspaceInput(PolicyWorkspaceRequest{Action: "read"})
+	if err != nil || input.ExpectedGatewayState == policyWorkspaceGatewayRunning {
+		return CustomDNSPreview{}, err
+	}
+	if cfg.Mihomo.ProfileMode == config.MihomoProfileModeManaged && !input.CustomDNS.Enabled {
+		doc, err := mihomo.ParseProfileOverlay(input.Overlay)
+		if err != nil || !doc.Enabled {
+			return CustomDNSPreview{}, err
+		}
+	}
+	return s.dnsPreviewRunner.PreviewCustomDNS(ctx, s.configPath, input)
+}
+
+func (s *Server) requireTakeoverReady(w http.ResponseWriter, r *http.Request, cfg config.Config, manual *macosnetwork.ManualConfig) bool {
+	preview, err := s.takeoverDNS(r.Context(), cfg)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "gateway_preflight_failed", err.Error())
+		return false
+	}
+	if len(preview.Blockers) > 0 {
+		writeError(w, http.StatusUnprocessableEntity, "gateway_dns_preflight_failed", strings.Join(preview.Blockers, "; "))
+		return false
+	}
+	if err := s.checkListeners(r.Context(), cfg); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "gateway_listener_unavailable", err.Error())
+		return false
+	}
+	if manual != nil {
+		for _, item := range preview.SystemDNSAdaptations {
+			if item.Action == "bound_captured" && strings.HasPrefix(item.Field, "dns.nameserver[") {
+				manual.RequireOriginalDNS = true
+				break
+			}
+		}
+	}
+	return true
 }

@@ -611,12 +611,18 @@ func TestSystemDNSApplyStoppedRealCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := defaultLockedProfileApplyDeps()
+	validate := deps.validate
+	deps.validate = func(candidate config.Config) error {
+		return validate(testDNSPreviewConfig(t.Context(), candidate))
+	}
 	deps.geteuid = func() int { return 0 }
 	deps.stateExists = func(config.Config) (bool, error) { return false, nil }
 	for _, tc := range []struct {
 		name, fields string
 		replace      bool
 	}{
+		{"sole-system", "nameserver: [system]", false},
+		{"sole-dhcp-system", "nameserver: [dhcp://system]", false},
 		{"respect-rules", "nameserver: [1.1.1.1], respect-rules: true, proxy-server-nameserver: [system]", false},
 		{"node-policy", "nameserver: [1.1.1.1], proxy-server-nameserver-policy: {'+.example': [9.9.9.9]}, proxy-server-nameserver: [dhcp://system]", false},
 		{"replace-only-system", "nameserver: [system]", true},

@@ -49,14 +49,17 @@ IPv4：
 1. 要求 root 权限；
 2. 如果 runtime state 已存在则拒绝启动；
 3. 确保 runtime directories 存在；
-4. preflight dnsmasq、mihomo、pf、sysctl、interfaces 和 LAN IP 归属；
+4. 检查 dnsmasq、mihomo、pf、sysctl、接口和 LAN IP 归属，预检 controller TCP、
+   mixed 与 DNS 的 TCP 和 UDP 端口是否可绑定。
 5. 写入 mihomo、dnsmasq 和 pf config artifacts；
 6. 记录启动前 IPv4 forwarding、PF enabled 状态；按配置读取系统 DNS 与 HTTP/HTTPS
    代理快照，检查现有代理冲突；DNS 读取失败终止启动，不能当成自动配置；
    同 UUID 有待恢复备份时保留其原值；
 7. 在修改 host network 前保存 runtime state；
 8. 启用 IPv4 forwarding；
-9. 启动 mihomo，保留 300ms 初始存活检查，再最多等待 10 秒确认 controller API 就绪；
+9. 启动 mihomo，保留 300ms 初始存活检查。按实际配置核对新 PID 的 controller TCP、
+   mixed 和 DNS 双协议监听，再检查 controller 版本和受管 DNS 的 UDP、TCP TXT 响应。
+   探测使用内核内置的精确 `.invalid` 策略，外网解析质量需独立验证。任一失败即停止新进程并回滚。
 10. 最多等待 10 秒让 mihomo 运行时确认 TUN ready；若失败，先给 mihomo 3 秒
     SIGTERM 清理窗口，再按需 SIGKILL 并 rollback；
 11. 若下游 IPv6 生效，启动 BPF broker、记录 PID/fingerprint，再添加并等待 IPv6

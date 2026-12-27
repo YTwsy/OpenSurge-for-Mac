@@ -2,6 +2,7 @@ package controlapi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -111,7 +112,7 @@ func (s *Server) handleSourcePreview(w http.ResponseWriter, r *http.Request) {
 		EffectiveInventory:   effectiveInventory,
 		Diff:                 diffInventory(source.Digest, source.Inventory, effectiveInventory),
 	}
-	final, err := s.renderProfileOverlayPreview(composition.ProfileYAML)
+	final, err := s.renderProfileOverlayPreview(r.Context(), composition.ProfileYAML)
 	if err != nil {
 		preview.Blockers = []string{err.Error()}
 		preview.Validation = "最终配置存在冲突，请查看阻断原因并对照原始来源或有效来源排查。"
@@ -141,7 +142,7 @@ func (s *Server) handleSourcePreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, preview)
 }
 
-func (s *Server) renderProfileOverlayPreview(effectiveProfile string) (string, error) {
+func (s *Server) renderProfileOverlayPreview(ctx context.Context, effectiveProfile string) (string, error) {
 	cfg, err := config.Load(s.configPath)
 	if err != nil {
 		return "", err
@@ -162,7 +163,7 @@ func (s *Server) renderProfileOverlayPreview(effectiveProfile string) (string, e
 		return "", err
 	}
 	cfg.Mihomo.ProfileCustomDNSDigest = mihomo.CustomDNSDigest(customDNS)
-	rendered, err := mihomo.RenderConfig(cfg)
+	rendered, err := mihomo.RenderConfig(s.dnsPreviewConfig(ctx, cfg))
 	if err != nil {
 		return "", err
 	}

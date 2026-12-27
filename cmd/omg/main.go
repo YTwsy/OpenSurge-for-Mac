@@ -294,14 +294,14 @@ func run(args []string) int {
 		}
 		fmt.Print(formatProviderUpdate(provider))
 	case "render-mihomo":
-		rendered, err := mihomo.RenderConfig(cfg)
+		rendered, err := mihomo.RenderConfig(gateway.WithDNSPreview(ctx, cfg))
 		if err != nil {
 			return writeErrorExit(command, jsonOutput, 1, "render-mihomo", err)
 		}
 		fmt.Print(rendered)
 	case "validate-mihomo":
 		paths := runtime.NewPaths(cfg)
-		if err := mihomo.New(cfg, paths).ValidateConfig(); err != nil {
+		if err := mihomo.New(gateway.WithDNSPreview(ctx, cfg), paths).ValidateConfig(); err != nil {
 			return writeErrorExit(command, jsonOutput, 1, "validate-mihomo", err)
 		}
 		if jsonOutput {

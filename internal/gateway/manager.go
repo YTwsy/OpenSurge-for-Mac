@@ -117,6 +117,7 @@ type gatewayDeps struct {
 	processMatches      func(int, string) (bool, error)
 	warmTailscale       func(context.Context, config.Config) error
 	stopPrepared        func(config.Config) error
+	checkListeners      func(context.Context, config.Config) error
 	now                 func() time.Time
 }
 
@@ -162,6 +163,7 @@ func defaultGatewayDeps() gatewayDeps {
 		processMatches:     process.MatchesFingerprint,
 		warmTailscale:      mihomo.InitiateTailscaleWarmup,
 		stopPrepared:       mihomo.StopPreparedLocked,
+		checkListeners:     mihomo.CheckGatewayListeners,
 		now:                time.Now,
 	}
 }
@@ -387,6 +389,11 @@ func (m Manager) startWithCommit(ctx context.Context, commit func() error) error
 	}
 	if err := m.preflight(dhcpManager, mihomoManager, pfManager, sysctlManager, deps); err != nil {
 		return err
+	}
+	if deps.checkListeners != nil {
+		if err := deps.checkListeners(ctx, m.cfg); err != nil {
+			return err
+		}
 	}
 	ReportProgress(ctx, "checking_reservations")
 	if err := m.checkReservationConflicts(deps); err != nil {
@@ -905,7 +912,7 @@ func (m Manager) validateReloadCandidate(ctx context.Context) error {
 	}
 	defer os.RemoveAll(temp)
 
-	candidateConfig := m.cfg
+	candidateConfig := WithDNSPreview(ctx, m.cfg)
 	if err := config.PrepareDevicePolicy(&candidateConfig); err != nil {
 		return err
 	}

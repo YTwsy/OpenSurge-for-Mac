@@ -12,6 +12,7 @@ import { isLANBrowser } from '../lanAccess'
 import { recoveryLabel } from '../status'
 import type { ControlConfig, DevicePolicyDocument, GatewayPlan, GatewayStatus, NetworkDefaults, NetworkInterfaceOption, Overview, PolicyDevice, PolicySet, TunStack } from '../types'
 import { t } from '../i18n'
+import { systemDNSSummary } from '../systemDNS'
 
 const ipv4Pattern = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
 type NetworkMode = ControlConfig['gateway']['mode']
@@ -82,8 +83,11 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
   const dhcpRuntimeDisabled = config?.gateway.mode === 'same_lan'
   const stoppedConfirmed = gatewayStopped && (!overview.presentation || (overview.presentation.state === 'stopped' && !overview.presentation.busy))
   const configurationEditable = !busy && !networkDefaultsBusy && stoppedConfirmed && !recoveryBlocksConfig
-  const planBlockersApply = ['idle', 'complete', 'complete_static', 'prepared', 'mac_static', 'router_dhcp_disabled_confirmed'].includes(current)
-  const blockedByPlan = planBlockersApply && (plan?.blockers.length ?? 0) > 0
+  const planBlockersApply = ['idle', 'complete', 'complete_static', 'prepared', 'applying_static', 'mac_static', 'router_dhcp_disabled_confirmed'].includes(current)
+  const needsPlan = savedConfig?.gateway.mode === 'same_wifi_dhcp' || savedConfig?.gateway.mode === 'same_lan'
+  const blockedByPlan = needsPlan && planBlockersApply && (!planSettled || !plan || plan.blockers.length > 0)
+  const showPreflight = needsPlan && planBlockersApply && !gatewayActive && !gatewayInterrupted && !configDirty
+  const dnsAdaptations = plan?.system_dns_adaptations ?? []
   const recoverySnapshot = overview?.recovery.network_snapshot
   const router = plan?.snapshot.router || recoverySnapshot?.router || ''
   const networkService = plan?.snapshot.network_service || recoverySnapshot?.network_service || 'Wi-Fi'
@@ -99,8 +103,9 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
 
   const loadPlan = useCallback(async (next: ControlConfig) => {
     setPlanSettled(false)
+    setPlan(null)
     try {
-      if (next.gateway.mode !== 'same_wifi_dhcp') { setPlan(null); setLoadError(''); return }
+      if (next.gateway.mode !== 'same_wifi_dhcp' && next.gateway.mode !== 'same_lan') { setLoadError(''); return }
       setPlan(await api.gatewayPlan(false))
       setLoadError('')
     } finally {
@@ -151,7 +156,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
               range_start: defaults.dhcp_range_start!,
               range_end: defaults.dhcp_range_end!,
               bypass_gateway: defaults.bypass_gateway || defaults.snapshot.router || '',
-              bypass_dns: defaults.bypass_dns.length ? defaults.bypass_dns : defaults.snapshot.router ? [defaults.snapshot.router] : [],
+              bypass_dns: bypassDNS(defaults.bypass_dns, defaults.snapshot.router),
             }
           : currentConfig.dhcp
         return {
@@ -463,7 +468,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
             <button type="button" className="text-link" disabled={!plan?.snapshot.router && !recoverySnapshot?.router} onClick={() => {
               const snapshot = plan?.snapshot || recoverySnapshot
               if (!snapshot) return
-              setConfig({ ...config, dhcp: { ...config.dhcp, bypass_gateway: snapshot.router || '', bypass_dns: snapshot.dns.length ? snapshot.dns : snapshot.router ? [snapshot.router] : [] } })
+              setConfig({ ...config, dhcp: { ...config.dhcp, bypass_gateway: snapshot.router || '', bypass_dns: bypassDNS(snapshot.dns, snapshot.router) } })
             }}>{t('使用当前网络快照中的路由器与 DNS')}</button>
           </fieldset>}
           <details className="mihomo-dns-advanced">
@@ -525,7 +530,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
               onChange={mac_tun_ipv6 => setConfig({ ...config, transparent: { ...config.transparent, mac_tun_ipv6 } })}
             />
           </ConfigField>
-          <ConfigField label="Mac 系统 DNS" setting="local_system_dns.enabled" hint="启动时备份上游网络服务的系统 DNS，在 TUN 自动路由就绪后接管；停止、回滚或重启代理引擎时按备份恢复。恢复失败不阻断停止，备份会保留供稍后重试。mihomo 继续使用配置中的显式解析器；订阅中常见的 system / dhcp://system 会自动适配，主 nameserver 只有 system、含参数或缺少可用的节点解析上游时，需显式覆盖。">
+          <ConfigField label="Mac 系统 DNS" setting="local_system_dns.enabled" hint="TUN 自动路由就绪后接管 Mac 系统 DNS。停止、回滚或重启代理引擎时按备份恢复，失败时保留备份供重试。主 DNS 仅有 system 或 dhcp://system 时沿用接管前的 Mac DNS。若有显式上游则优先使用。无法取得有效地址或写法含参数时，可在自定义 DNS 中指定上游。">
             <ConfigSwitch
               label="随 TUN 管理 Mac 系统 DNS"
               checked={config.local_system_dns?.enabled ?? true}
@@ -571,6 +576,20 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
       </section>
     </>}
     {config && <CustomDNSSummary contextKey={`${savedConfig?.revision}:${overview?.revision}:${overview?.status.gateway}`} running={gatewayActive} onOpen={onOpenCustomDNS} />}
+    {showPreflight && savedConfig && planSettled && !plan && <div className="notice warn">
+      {t('当前网络检查未完成，暂时无法开始接管。')}
+      <button type="button" onClick={() => void loadPlan(savedConfig).catch(cause => setLoadError(String(cause)))}>{t('重试')}</button>
+    </div>}
+    {showPreflight && plan && <>
+      {plan.dns_conflict && <div className="notice warn" role="alert">
+        <strong>{t('请先解决 DNS 冲突')}</strong>
+        <p>{t('当前配置无法生成可用的 DNS 设置。请检查来源，或在自定义 DNS 中指定上游后返回网络设置。')}</p>
+        <button type="button" onClick={onOpenCustomDNS}>{t('解决 DNS 冲突')}</button>
+      </div>}
+      {!plan.dns_conflict && dnsAdaptations.some(item => item.action === 'bound_captured' && item.field.startsWith('dns.nameserver[')) &&
+        <div className="notice">{systemDNSSummary(dnsAdaptations)}</div>}
+      {dhcpRuntimeDisabled && plan.blockers.length > 0 && <ValidationSummary title="当前网络检查" blockers={plan.blockers} warnings={plan.warnings} />}
+    </>}
     {config && gatewayInterrupted && <section className="section gateway-lifecycle-control interrupted-runtime-control">
       <SectionTitle title="安全清理旧状态" subtitle="Mac 重启已经结束上一次网关运行；清理磁盘上的旧运行记录后，才能继续恢复或重新启动。" />
       <div className="gateway-lifecycle-row">
@@ -599,7 +618,7 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
           <strong>{gatewayModeLabel(config.gateway.mode)}</strong>
           <p>{gatewayModeDescription(config)}</p>
         </div>
-        <button id="gateway-control" className={gatewayActive ? 'danger' : 'primary'} type="button" disabled={busy || !overview || (!gatewayActive && !gatewayStopped) || (!gatewayActive && configDirty)} onClick={() => void controlGateway(gatewayActive ? 'stop' : 'start')}>{busy ? t('正在执行…') : gatewayActive ? t('停止{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) }) : t('启动{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) })}</button>
+        <button id="gateway-control" className={gatewayActive ? 'danger' : 'primary'} type="button" disabled={busy || !overview || (!gatewayActive && !gatewayStopped) || (!gatewayActive && (configDirty || blockedByPlan))} onClick={() => void controlGateway(gatewayActive ? 'stop' : 'start')}>{busy ? t('正在执行…') : gatewayActive ? t('停止{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) }) : t('启动{{mode}}', { mode: gatewayModeLabel(config.gateway.mode) })}</button>
       </div>
       {!gatewayActive && configDirty && <div className="notice warn">{t('网络配置有未保存的修改。保存后才能启动网关。')}</div>}
       {!gatewayActive && !gatewayStopped && <div className="notice warn">{t('当前网关状态无法确认；为避免重复启动，运行控制暂时不可用。')}</div>}
@@ -653,13 +672,13 @@ export function NetworkPage({ overview, onChanged, onNavigate, onNotify, onOpenC
           <summary><strong>{t('接管与恢复步骤')}</strong></summary>
           <div className="gateway-disclosure-body">
             <div className="gateway-timeline-scroll"><div className="timeline">{stages.map((stage, index) => <div className={index < currentIndex ? 'done' : index === currentIndex ? 'current' : ''} key={stage}><span>{index < currentIndex ? '✓' : index + 1}</span><p>{recoveryLabel(stage)}</p></div>)}</div></div>
-            <div className="cooperative"><strong>{t(config.transparent.tun_ipv6 !== 'off' ? 'IPv4 与 IPv6 全 LAN 接管' : '合作式 IPv4 模式')}</strong><p>{t(config.transparent.tun_ipv6 !== 'off' ? 'OpenSurge 将同时提供 DHCP 与 IPv6 RA。继续前必须关闭主路由 IPv4 DHCP 和 IPv6 RA/DHCPv6，或用 RA Guard 保证客户端只收到 OpenSurge 默认路由。' : '同一二层 LAN 中，客户端仍可能通过手工路由器网关或 IPv6 绕过 Mac。要求不可绕过时请选择独立 AP/SSID/VLAN。')}</p></div>
+            {!blockedByPlan && <div className="cooperative"><strong>{t(config.transparent.tun_ipv6 !== 'off' ? 'IPv4 与 IPv6 全 LAN 接管' : '合作式 IPv4 模式')}</strong><p>{t(config.transparent.tun_ipv6 !== 'off' ? 'OpenSurge 将同时提供 DHCP 与 IPv6 RA。继续前必须关闭主路由 IPv4 DHCP 和 IPv6 RA/DHCPv6，或用 RA Guard 保证客户端只收到 OpenSurge 默认路由。' : '同一二层 LAN 中，客户端仍可能通过手工路由器网关或 IPv6 绕过 Mac。要求不可绕过时请选择独立 AP/SSID/VLAN。')}</p></div>}
           </div>
         </details>
         {current === 'prepared' && <div className="notice">{t('恢复资料已经保存，但 Mac、路由器与 DHCP 都尚未改动。此时仍可修正并保存目标配置；保存会清除这张预备恢复卡，并从第 1 步重新开始。')}</div>}
         {configDirty && <div className="notice warn">{t('网络配置有未保存的修改。先保存配置，再保存恢复资料或继续第 2 步。')}</div>}
-        {current === 'mac_static' && <RouterDHCPGuide action="关闭" router={router} networkService={networkService} />}
-        {current === 'mac_static' && config.transparent.tun_ipv6 !== 'off' && <div className="notice warn">{t('还需要关闭主路由的 IPv6 RA、SLAAC 或 DHCPv6 路由发布。仅关闭 IPv4 DHCP 不足以阻止 IPv6 绕过 Mac。')}</div>}
+        {current === 'mac_static' && !blockedByPlan && <RouterDHCPGuide action="关闭" router={router} networkService={networkService} />}
+        {current === 'mac_static' && !blockedByPlan && config.transparent.tun_ipv6 !== 'off' && <div className="notice warn">{t('还需要关闭主路由的 IPv6 RA、SLAAC 或 DHCPv6 路由发布。仅关闭 IPv4 DHCP 不足以阻止 IPv6 绕过 Mac。')}</div>}
         {current === 'gateway_stopped_waiting_router_dhcp' && <RouterDHCPGuide action="恢复" router={router} networkService={networkService} />}
         {current === 'gateway_stopped_waiting_router_dhcp' && <div className="notice warn">{t('可以恢复路由器 DHCP 并执行 OFFER 探测，也可以人工确认后跳过 OFFER 证据并恢复 Mac 自动 DHCP。若要长期保持静态 IPv4，可直接结束；这不会恢复其他客户端的自动获取能力。')}</div>}
         {current === 'router_dhcp_restored' && <div className="notice">{t('已经检测到 DHCP OFFER。你可以把 Mac 恢复为自动 DHCP，也可以保留当前静态 IPv4 后结束流程。')}</div>}
@@ -917,6 +936,11 @@ function RouterDHCPGuide({ action, router, networkService }: { action: '关闭' 
     </ol>
     {!validRouter && <small className="router-fallback">{t('未能自动获取路由器地址，可尝试在浏览器打开 192.168.1.1 / 192.168.0.1，或用')} <code>networksetup -getinfo '{networkService}'</code> {t('自行确认网关')}</small>}
   </div>
+}
+
+function bypassDNS(servers: string[], router?: string) {
+  const ipv4 = servers.filter(isIPv4)
+  return ipv4.length ? ipv4 : router && isIPv4(router) ? [router] : []
 }
 
 function isIPv4(value: string) { return ipv4Pattern.test(value) }

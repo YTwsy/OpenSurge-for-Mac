@@ -268,6 +268,7 @@ describe('OpenSurge app shell', () => {
     scrollIntoView.mockReset()
     scrollTo.mockReset()
     vi.mocked(api.overview).mockResolvedValue(overview)
+    vi.mocked(api.gatewayPlan).mockResolvedValue(gatewayPlanForTest())
     vi.mocked(api.config).mockResolvedValue(configFor('same_wifi_dhcp'))
     vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [] })
     vi.mocked(api.profileOverlay).mockResolvedValue(overlayForApp())
@@ -857,6 +858,44 @@ describe('OpenSurge app shell', () => {
     expect(within(checks).getByText('Verify the router settings')).toBeTruthy()
   })
 
+  it.each(['same_wifi_dhcp', 'same_lan'] as const)('blocks %s takeover and links to custom DNS without locking recovery', async mode => {
+    const status = overviewFor(mode, 'stopped')
+    if (mode === 'same_wifi_dhcp') status.recovery = { stage: 'mac_static', required: true }
+    vi.mocked(api.overview).mockResolvedValue(status)
+    vi.mocked(api.config).mockResolvedValue(configFor(mode))
+    vi.mocked(api.gatewayPlan).mockResolvedValueOnce({ ...gatewayPlanForTest(), topology: mode, dns_conflict: true, blockers: ['dns.nameserver[0]'] })
+    window.history.replaceState({}, '', '/network')
+    render(<App />)
+    const fix = await screen.findByRole('button', { name: '解决 DNS 冲突' })
+    expect(document.querySelector('#gateway-control')?.hasAttribute('disabled')).toBe(true)
+    if (mode === 'same_wifi_dhcp') {
+      expect(screen.queryByText('关闭路由器 DHCP')).toBeNull()
+      expect(screen.getByRole('button', { name: '放弃 DHCP 接管' }).hasAttribute('disabled')).toBe(false)
+    }
+    await userEvent.click(fix)
+    expect(window.location.pathname + window.location.hash).toBe('/sources#custom-dns')
+    await userEvent.click(await screen.findByRole('button', { name: '返回网络设置重新检查' }))
+    await waitFor(() => expect(api.gatewayPlan).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(document.querySelector('#gateway-control')?.hasAttribute('disabled')).toBe(false))
+    expect(api.gateway).not.toHaveBeenCalled()
+    expect(api.applyStatic).not.toHaveBeenCalled()
+  })
+
+  it('shows bound Mac DNS and limits the DHCP snapshot suggestion to IPv4', async () => {
+    vi.mocked(api.overview).mockResolvedValue(overviewFor('same_wifi_dhcp', 'stopped'))
+    vi.mocked(api.config).mockResolvedValue(configFor('same_wifi_dhcp'))
+    const plan = gatewayPlanForTest()
+    plan.snapshot.dns = ['2606:4700:4700::1111', '192.168.1.9']
+    plan.system_dns_adaptations = [{ field: 'dns.nameserver[0]', original: 'system', action: 'bound_captured', effective: '192.168.1.9' }]
+    vi.mocked(api.gatewayPlan).mockResolvedValueOnce(plan)
+    window.history.replaceState({}, '', '/network')
+    render(<App />)
+    expect(await screen.findByText(/主 DNS 沿用接管前的 Mac DNS 192.168.1.9/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存网络快照与离线恢复卡' }).hasAttribute('disabled')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: '使用当前网络快照中的路由器与 DNS' }))
+    expect((screen.getByLabelText('直连主路由 DNS') as HTMLInputElement).value).toBe('192.168.1.9')
+  })
+
   it('offers DHCP takeover abandonment after the Mac becomes static', async () => {
     window.history.replaceState({}, '', '/network')
     vi.mocked(api.overview).mockResolvedValue({
@@ -901,7 +940,7 @@ describe('OpenSurge app shell', () => {
       dhcp_range_start: '192.168.1.100',
       dhcp_range_end: '192.168.1.189',
       bypass_gateway: '192.168.1.1',
-      bypass_dns: ['192.168.1.1'],
+      bypass_dns: ['192.168.1.1', '2606:4700:4700::1111'],
       warnings: [], blockers: [],
     })
     render(<App />)

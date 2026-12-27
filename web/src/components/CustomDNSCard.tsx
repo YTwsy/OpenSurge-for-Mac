@@ -140,6 +140,10 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
         <div className="profile-overlay-controls"><span className={`overlay-status ${statusTone}`}>{t(status)}</span><i aria-hidden="true">⌄</i></div>
       </summary>
       <div className="custom-dns-body">
+      {!previewSource && window.history.state?.fromNetwork && <div className="custom-dns-target">
+        <small>{t('保存草稿后可返回网络设置，重新检查当前来源和 DNS。')}</small>
+        <button type="button" disabled={busy || applying || dirty || Boolean(pending)} onClick={onOpenNetwork}>{t('返回网络设置重新检查')}</button>
+      </div>}
       {previewSource && <div className="custom-dns-target">
         <div><strong>{t('正在预览「{{name}}」的 DNS', { name: previewSource.name })}</strong>
           <small>{t('仅用于预览，不会切换当前来源。保存草稿后，请回到来源卡片选择要应用的订阅。')}</small>

@@ -6,7 +6,10 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"sync"
 
+	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/macosnetwork"
 	"open-mihomo-gateway/internal/runtime"
 )
 
@@ -25,8 +28,35 @@ func (m Manager) prepareSystemDNS(ctx context.Context, deps gatewayDeps) (runtim
 		snapshot.Servers = slices.Clone(original.Servers)
 		snapshot.Resolvers = slices.Clone(original.Resolvers)
 		snapshot.Domains = slices.Clone(original.Domains)
+	} else if err := macosnetwork.RestoreDHCPResolvers(ctx, m.cfg, &snapshot); err != nil {
+		return snapshot, fmt.Errorf("read pre-takeover DHCP DNS: %w", err)
 	}
 	return snapshot, nil
+}
+
+// WithDNSPreview scopes discovery to one preview or source listing. Explicit
+// DNS profiles never need a SystemConfiguration query. A running gateway
+// already owns the Mac resolver, so use its original snapshot on that interface.
+func WithDNSPreview(ctx context.Context, cfg config.Config) config.Config {
+	if !cfg.ManageSystemDNS() || cfg.LocalSystemDNS.SnapshotCaptured || cfg.LocalSystemDNS.PreviewSnapshot != nil {
+		return cfg
+	}
+	lookup := sync.OnceValues(func() (runtime.SystemDNSSnapshot, error) {
+		manager := New(cfg)
+		state, exists, err := runtime.LoadState(manager.paths.StateFile)
+		if err != nil {
+			return runtime.SystemDNSSnapshot{}, err
+		}
+		if exists && state.LocalSystemDNS != nil && state.LocalSystemDNS.Interface == cfg.Gateway.UpstreamInterface {
+			return *state.LocalSystemDNS, nil
+		}
+		return manager.prepareSystemDNS(ctx, manager.gatewayDeps())
+	})
+	cfg.LocalSystemDNS.PreviewSnapshot = func() ([]string, []string, error) {
+		dns, err := lookup()
+		return dns.Resolvers, dns.Domains, err
+	}
+	return cfg
 }
 
 func (m Manager) backupSystemDNS(snapshot runtime.SystemDNSSnapshot) error {

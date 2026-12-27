@@ -415,13 +415,17 @@ func hasSelfDNSReference(refs []DNSReference) bool {
 }
 
 func finalDNSProbeName(rendered string) (string, error) {
-	refs, err := DNSReferenceBindings(rendered)
-	if err != nil || !hasSelfDNSReference(refs) {
-		return "", err
-	}
 	root, err := decodeSingleYAMLMapping([]byte(rendered))
 	if err != nil {
 		return "", err
+	}
+	if dnsValue(root, dnsProbeKey) == nil {
+		// A pre-upgrade running gateway can restart from a validated legacy
+		// file with no ordinary probe. Listener ownership is still mandatory.
+		refs, err := DNSReferenceBindings(rendered)
+		if err != nil || !hasSelfDNSReference(refs) {
+			return "", err
+		}
 	}
 	name, ok := scalarStringValue(dnsValue(root, dnsProbeKey))
 	if !ok || !strings.HasPrefix(name, "opensurge-ready-") || !strings.HasSuffix(name, ".invalid") {

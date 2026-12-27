@@ -360,9 +360,15 @@ With Mac system DNS on, Preview explains how `system` and `dhcp://system` are
 handled. If `respect-rules` or a node DNS policy requires a node resolver, the
 stopped gateway can temporarily use a configured direct IP upstream, including
 DoT or DoH with a literal IP and no query or fragment. Startup
-prefers the original Mac DNS when available. Supply explicit upstreams or use
-replacement if no safe node resolver exists, the primary list contains only
-system resolvers, or a resolver has parameters such as `system#PROXY`.
+prefers the original Mac DNS when available.
+
+When the primary `nameserver` list contains only `system` or `dhcp://system`,
+OpenSurge uses the original Mac DNS addresses shown in Network Settings.
+Mixed lists keep their explicit upstreams. The subscription stays unchanged.
+If those addresses are unavailable, a node lacks a safe resolver, or a resolver
+has parameters such as `system#PROXY`, save your network settings and select
+**Resolve DNS conflict**. Specify upstreams in Custom DNS, save the draft,
+and return to Network Settings to continue once the check passes.
 
 Enabling requires the managed DNS upstream, TUN auto-route and Mac system DNS
 coordination. While DHCP is enabled, single-label names and the DHCP suffix

@@ -28,10 +28,17 @@ OFFER 探测不可用，认证后的 Web GUI 提供带断网警告和显式人�
 
 确认路由器 DHCP 已关闭时，root Helper 主动发送 DHCPDISCOVER；仍收到任何 OFFER 就拒绝确认。状态机不自动修改未知路由器，同一二层 LAN 也不提供不可绕过隔离。
 
+自动填写旁路设备的 `dhcp.bypass_dns` 时仅选 IPv4，没有 IPv4 DNS 时使用当前主路由 IPv4。
+恢复快照保留完整的原始 DNS 列表。切换手动地址前的自动 DNS 采集与复用见
+[系统 DNS 协同](local-system-dns-coordination.md)。准备接管和切换手动 IPv4 前都检查
+目标 DNS 组合及 mihomo 监听端口，阻断时不展示关闭路由器 DHCP 的操作指引。
+
 ## 客户端验收与恢复卡
 
-局域网 DHCP 接管 start 后还有 `client_validated` 阶段：要求 active lease、DHCPACK、客户端源 IP
-DNS 与 mihomo TUN 日志，并保存用户对网关/DNS、无显式代理和 IPv6 绕过警告的确认。
+局域网 DHCP 接管启动后的 `client_validated` 要求有效租约、本次运行中同一接口和 IP、MAC
+的 DHCPACK，随后来自该 IP 的 DNS 查询，以及 mihomo TCP/UDP 日志中同一源 IP 的流量。
+目的地址、IP 前缀或诊断文本不能作为证据。流量日志不含入站类型，仍需用户确认
+网关与 DNS、无显式代理以及 IPv6 绕过警告。
 网络页将这项检查放在默认折叠的“下一步：检查设备接入”中，作为可选操作；运行控制
 直接提供 stop，不要求先检查或跳过。只有检查成功才进入 `client_validated`，未执行检查
 不能显示或对外宣称已经验收。API 保留显式 `client_validation_skipped` 及“没有客户端

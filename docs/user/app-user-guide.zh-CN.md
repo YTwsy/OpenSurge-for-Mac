@@ -283,8 +283,13 @@ dns:
 开启 Mac 系统 DNS 时，预览会列出 `system` / `dhcp://system` 的处理方式。若节点解析依赖
 `respect-rules` 或节点 DNS 策略，停机时可能临时借用已配置的直接 IP 上游，包括使用 IP 地址且
 不含查询参数或片段的 DoT、DoH 上游。启动后优先使用
-接管前的 Mac DNS。没有安全的节点解析上游、主 `nameserver` 仅有 `system` 或存在带参数
-写法（如 `system#PROXY`）时，按提示配置显式上游或使用完全替代。
+接管前的 Mac DNS。
+
+如果主 `nameserver` 只有 `system` 或 `dhcp://system`，OpenSurge 自动沿用接管前的 Mac DNS。
+在网络设置中可以看到采用的地址。混合列表优先保留显式上游，原订阅保持不变。
+若没有可用的原 DNS、缺少安全的节点解析上游或存在带参数写法（如 `system#PROXY`），
+请先保存网络设置，点击**解决 DNS 冲突**，在自定义 DNS 中指定上游并保存草稿。
+回到网络设置，检查通过后再继续接管。
 
 启用须使用受管 DNS 上游、TUN 自动路由和 Mac 系统 DNS 协同。DHCP 开启时，单标签
 名称和 DHCP 域（默认 `lan`）保留给租约解析；自定义 hosts、上游策略和别名链不能

@@ -162,7 +162,7 @@ func TestFetchProxyHealthKeepsLeafStatusAndLatestDelay(t *testing.T) {
 			      {"time":"2026-07-15T09:05:00Z","delay":84}
 			    ]},
 			    "JP": {"name":"JP","type":"Vless","alive":false,"history":[{"time":"2026-07-15T09:05:00Z","delay":0}]},
-			    "Proxy": {"name":"Proxy","type":"Selector","now":"HK","all":["HK","JP"]}
+			    "Proxy": {"name":"Proxy","type":"Selector","alive":true,"now":"HK","all":["HK","JP"]}
 			  }
 			}`)),
 			Header: make(http.Header),
@@ -188,6 +188,9 @@ func TestFetchProxyHealthKeepsLeafStatusAndLatestDelay(t *testing.T) {
 	}
 	if got := byName["REJECT"]; got.Status != "not_applicable" || got.Probeable {
 		t.Fatalf("REJECT = %#v", got)
+	}
+	if byName["DIRECT"].Status != "untested" || byName["Proxy"].Status != "untested" {
+		t.Fatalf("initial alive flag counted as a measurement: %#v", byName)
 	}
 	if got := byName["Proxy"]; got.Selected != "HK" || !got.Probeable {
 		t.Fatalf("Proxy = %#v", got)

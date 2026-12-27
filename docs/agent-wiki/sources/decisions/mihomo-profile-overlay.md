@@ -13,17 +13,27 @@ from the OpenSurge config file's directory. Relative `path:` entries inside
 imported `proxy-providers` and `rule-providers` are resolved from the imported
 mihomo profile's directory. When starting or validating mihomo for an imported
 profile, OpenSurge passes `-d <profile-dir>` so mihomo SAFE_PATHS accepts those
-provider files. HTTP and file Providers retain their existing path semantics:
-relative paths are anchored to the profile directory, absolute and URL-shaped
-paths stay unchanged, and missing paths remain absent. The loader does not
-namespace or migrate downloaded caches. Imported sections are:
+provider files. File providers retain their declared paths. For HTTP providers
+with a file path, the generated filename includes a digest of the provider
+section, URL and request headers. Its directory and extension stay the same.
+A changed remote identity therefore cannot reuse another subscription's cache
+even when both specify the same path. A pathless HTTP provider uses the
+engine's URL-based cache unless it specifies headers. URL-shaped paths are
+preserved. Legacy caches are left in place and may require a fresh download.
+
+The following sections are imported.
 
 - `hosts`
 - `proxies`
 - `proxy-providers`
 - `proxy-groups`
 - `rule-providers`
+- `sub-rules`
 - `rules`
+
+A `SUB-RULE` target must exist. Nested rules are subject to the same reserved
+target checks. When source DNS is disabled, an empty `nameserver` list uses
+the managed defaults just like an omitted list.
 
 These sections are parsed and composed as YAML nodes rather than line-oriented
 text. Both block and flow collections are supported, including compact
@@ -286,8 +296,15 @@ reuse probe reports the failure and does not silently restart a live owner.
 
 The prepared core uses the same cache directory as the next real gateway core,
 so `profile.store-selected` choices, Provider caches, and the Tailscale state
-directory survive the handoff. Only the profile filename contains a digest; the
-working directory does not change with the composition digest.
+directory survive the handoff. The composition digest changes the generated
+profile filename while the working directory stays the same. The scoped
+HTTP cache filenames remain stable across edits that leave the provider
+identity and path unchanged.
+
+An initial `alive: true` flag without probe history leaves inline nodes,
+provider members and groups untested. Only positive measured delays count
+as reachable.
+
 There is never a second concurrent owner of that cache or embedded tsnet
 identity: a shared lifecycle lock serializes policy requests and gateway
 transitions, gateway start stops the prepared core first, Control Service EOF
@@ -398,12 +415,13 @@ the extension from its engine config. Preview exposes configuration inference,
 not a claim that a live DNS query has succeeded. Unknown external recursion
 cannot be ruled out by static address checks.
 
-For a final configuration with self references, formal startup also requires
-the started process to own both port 1053 listeners and answer UDP/TCP TXT
+For all newly rendered configurations, formal startup verifies that the new
+PID owns the controller TCP listener, both mixed transports and both DNS
+listeners. It also requires the engine to answer UDP/TCP TXT
 queries. A managed exact `.invalid` policy and `x-opensurge-dns-probe` identify
 that check. The identity is deterministic for the final configuration, so
-rendering does not cause needless prepared restarts. Preparation replaces the
-formal policy with its private random identity. Neither policy enters the raw
+rendering does not cause needless prepared restarts. When preparation needs a DNS listener,
+it replaces the formal policy with its private random identity. Neither policy enters the raw
 source or desired configuration. A live controller alone cannot make a failed
 DNS bind count as a successful startup; failure stops the process just started.
 

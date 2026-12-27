@@ -1,6 +1,7 @@
 package controlapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -144,8 +145,12 @@ rules: ['MATCH,DIRECT']
 		t.Fatalf("unexpected adapted preview: %+v", okPreview)
 	}
 
-	// 2. Unadaptable sole primary system nameserver is flagged early on the
+	// 2. Without a usable original DNS, a sole system resolver is flagged on the
 	// source card and still returns source/effective YAML in the 422 preview.
+	server.dnsPreviewConfig = func(_ context.Context, cfg config.Config) config.Config {
+		cfg.LocalSystemDNS.SnapshotCaptured = true
+		return cfg
+	}
 	blockedYAML := `dns:
   nameserver: [system]
   nameserver-policy:
@@ -250,5 +255,135 @@ func TestSystemDNSNodeBootstrapSourceDiagnostics(t *testing.T) {
 		} else if preview.Code != 422 || !strings.Contains(card.OverlayValidation, "dns.proxy-server-nameserver[0]") || !strings.Contains(preview.Body.String(), "dns.respect-rules") || !strings.Contains(preview.Body.String(), "source_yaml") {
 			t.Fatal(preview.Body.String())
 		}
+	}
+}
+
+type testDNSPreviewRunner struct{ withDNS dnsPreviewConfig }
+
+func (runner testDNSPreviewRunner) PreviewCustomDNS(ctx context.Context, path string, input PolicyWorkspaceInput) (CustomDNSPreview, error) {
+	return previewCustomDNSWith(ctx, path, input, runner.withDNS)
+}
+
+func TestTakeoverRechecksDNSAfterSourceFirstAndBeforeChangingIPv4(t *testing.T) {
+	s, network := newTestServerWithNetwork(t)
+	cfg, err := config.Load(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "dns: {nameserver: [system]}\nrules: ['MATCH,DIRECT']\n"
+	src, err := s.importReader("Original", "mihomo_profile", "file:original.yaml", strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mihomo.ProfileMode = config.MihomoProfileModeImported
+	cfg.Mihomo.Profile = filepath.Join(filepath.Dir(s.configPath), "selected.yaml")
+	cfg.Mihomo.ProfileSourceDigest = src.Digest
+	if err := writeAtomic(cfg.Mihomo.Profile, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	save := func() {
+		if err := writeAtomic(s.configPath, []byte(config.Render(cfg)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Transparent.Mode = config.TransparentModeOff
+	save()
+	if src := s.decorateSourceStates([]Source{src})[0]; !src.OverlayCompatible || src.DNSConflict {
+		t.Fatal(src.OverlayValidation)
+	}
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	save()
+	servers := []string{"127.0.0.1", cfg.Gateway.LANIP}
+	s.dnsPreviewConfig = func(_ context.Context, cfg config.Config) config.Config {
+		cfg.LocalSystemDNS.SnapshotCaptured = true
+		cfg.LocalSystemDNS.Resolvers = servers
+		return cfg
+	}
+	s.dnsPreviewRunner = testDNSPreviewRunner{s.dnsPreviewConfig}
+	plan := func() GatewayPlan {
+		res := performAuthorized(s, http.MethodPost, "/api/v1/gateway/plan", []byte(`{"router_dhcp_disabled":false}`))
+		var p GatewayPlan
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &p) != nil {
+			t.Fatal(res.Body)
+		}
+		return p
+	}
+	post := func(path string, status int) {
+		t.Helper()
+		res := performAuthorized(s, http.MethodPost, "/api/v1/"+path, nil)
+		if res.Code != status || status == 422 && !strings.Contains(res.Body.String(), "dns.nameserver[0]") {
+			t.Fatalf("%s: %d %s", path, res.Code, res.Body)
+		}
+	}
+	if p := plan(); !p.DNSConflict || len(p.Blockers) == 0 || !strings.Contains(p.Blockers[0], "dns.nameserver[0]") {
+		t.Fatalf("unblocked plan: %+v", p)
+	}
+	cfg.Gateway.Mode = config.GatewayModeSameLAN
+	cfg.DHCP.Enabled = false
+	save()
+	if p := plan(); p.Topology != config.GatewayModeSameLAN || !p.DNSConflict || len(p.Blockers) == 0 {
+		t.Fatalf("unblocked same LAN plan: %+v", p)
+	}
+	cfg.Gateway.Mode = config.GatewayModeSameWiFiDHCP
+	cfg.DHCP.Enabled = true
+	save()
+	post("recovery/prepare", 422)
+	if state, _ := s.store.Recovery(); state.Required {
+		t.Fatalf("unexpected recovery state: %+v", state)
+	}
+	servers = []string{"192.168.1.1"}
+	if p := plan(); len(p.Blockers) > 0 || len(p.SystemDNSAdaptations) != 1 || p.SystemDNSAdaptations[0].Effective != "192.168.1.1" {
+		t.Fatalf("not adapted: %+v", p)
+	}
+	if src := s.decorateSourceStates([]Source{src})[0]; !src.OverlayCompatible || len(src.SystemDNSAdaptations) != 1 {
+		t.Fatalf("source: %+v", src)
+	}
+	post("recovery/prepare", 200)
+	servers = nil
+	post("network/apply-static", 422)
+	if state, _ := s.store.Recovery(); state.Stage != RecoveryPrepared || network.manual.IPv4 != "" {
+		t.Fatal("network changed after failed preflight")
+	}
+	_, rev, _ := s.loadCustomDNS()
+	doc := mihomo.DefaultCustomDNSDocument()
+	doc.Enabled = true
+	doc.YAML = "dns: {nameserver: [9.9.9.9]}\n"
+	if err := s.store.saveCustomDNS(doc, rev); err != nil {
+		t.Fatal(err)
+	}
+	if p := plan(); p.DNSConflict || len(p.Blockers) > 0 || len(p.SystemDNSAdaptations) > 0 {
+		t.Fatalf("custom override ignored: %+v", p)
+	}
+	post("network/apply-static", 200)
+	if network.manual.RequireOriginalDNS {
+		t.Fatal("explicit custom upstream must not require the original DNS lease")
+	}
+	if fileDigest(cfg.Mihomo.Profile) != src.Digest || fileDigest(src.SnapshotPath) != src.Digest {
+		t.Fatal("source was mutated")
+	}
+}
+
+func TestTakeoverRequiresFreshAutomaticDNSOnlyForSystemPrimary(t *testing.T) {
+	s, n := newTestServerWithNetwork(t)
+	cfg, err := config.Load(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mihomo.ProfileMode = config.MihomoProfileModeImported
+	cfg.Mihomo.Profile = filepath.Join(filepath.Dir(s.configPath), "system.yaml")
+	if err := writeAtomic(cfg.Mihomo.Profile, []byte("dns: {nameserver: [dhcp://system]}\nrules: ['MATCH,DIRECT']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(s.configPath, []byte(config.Render(cfg)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"recovery/prepare", "network/apply-static"} {
+		res := performAuthorized(s, http.MethodPost, "/api/v1/"+path, nil)
+		if res.Code != 200 {
+			t.Fatal(res.Body)
+		}
+	}
+	if !n.manual.RequireOriginalDNS {
+		t.Fatal("lost the requirement to verify original upstreams at the point of changing IPv4")
 	}
 }

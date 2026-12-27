@@ -200,6 +200,9 @@ func sourceVersion(source Source) SourceVersion {
 func (s *Server) decorateSourceStates(sources []Source) []Source {
 	desiredProfile, appliedProfile, desiredSource := s.profileCompositionDigests()
 	cfg, cfgErr := config.LoadRuntime(s.configPath)
+	if cfgErr == nil {
+		cfg = s.dnsPreviewConfig(context.Background(), cfg)
+	}
 	_, overlay, _, overlayErr := s.loadProfileOverlay()
 	result := append([]Source(nil), sources...)
 	for i := range result {

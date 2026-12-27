@@ -2,6 +2,7 @@ package mihomo
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ var importableProfileSectionOrder = []string{
 	"proxy-providers",
 	"proxy-groups",
 	"rule-providers",
+	"sub-rules",
 	"rules",
 }
 
@@ -113,7 +115,7 @@ func loadImportedProfile(path string) (importedProfile, error) {
 		return importedProfile{}, fmt.Errorf("parse imported mihomo profile: %w", err)
 	}
 	for _, section := range []string{"proxy-providers", "rule-providers"} {
-		if err := rewriteProviderPaths(profile.sections[section], filepath.Dir(path)); err != nil {
+		if err := rewriteProviderPaths(profile.sections[section], filepath.Dir(path), section); err != nil {
 			return importedProfile{}, fmt.Errorf("rewrite imported mihomo profile %s: %w", section, err)
 		}
 	}
@@ -258,19 +260,38 @@ func validateLocalRoutingNamespace(sections map[string]*yaml.Node, inventory imp
 		}
 	}
 
-	rules := resolveAlias(sections["rules"])
-	if rules != nil && rules.Kind == yaml.SequenceNode {
+	sub := resolveAlias(sections["sub-rules"])
+	if sub != nil && sub.Kind != yaml.MappingNode {
+		return fmt.Errorf("sub-rules must be a mapping")
+	}
+	checkTargets := func(rules *yaml.Node) error {
 		for _, rule := range rules.Content {
-			value, ok := scalarStringValue(rule)
-			if !ok {
-				continue
-			}
-			if target := importedRuleTarget(value); IsLocalRoutingGroup(target) {
+			value, _ := scalarStringValue(rule)
+			target := importedRuleTarget(value)
+			if IsLocalRoutingGroup(target) {
 				return fmt.Errorf("imported mihomo rule references reserved OpenSurge target %q", target)
+			}
+			if kind, _, _ := strings.Cut(value, ","); strings.EqualFold(strings.TrimSpace(kind), "SUB-RULE") && mappingValueIndex(sub, target) < 0 {
+				return fmt.Errorf("missing sub-rule %q", target)
+			}
+		}
+		return nil
+	}
+	if sub != nil {
+		for i := 0; i < len(sub.Content); i += 2 {
+			name, rules := sub.Content[i], resolveAlias(sub.Content[i+1])
+			if !isStringScalar(name) || strings.TrimSpace(name.Value) == "" || IsLocalRoutingGroup(name.Value) {
+				return fmt.Errorf("invalid sub-rule name %q", name.Value)
+			}
+			if err := validateImportedRules(rules); err != nil {
+				return fmt.Errorf("sub-rules.%s: %w", name.Value, err)
+			}
+			if err := checkTargets(rules); err != nil {
+				return err
 			}
 		}
 	}
-	return nil
+	return checkTargets(sections["rules"])
 }
 
 func importedRuleTarget(rule string) string {
@@ -511,6 +532,13 @@ func renderImportedDNSResolverFields(root *yaml.Node) (string, error) {
 
 	filtered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	seen := make(map[string]bool, len(dns.Content)/2)
+	// The managed DNS listener is always enabled. An inactive desktop
+	// section may carry an empty list in place of omitted resolvers.
+	disabled := false
+	if i := mappingValueIndex(dns, "enable"); i >= 0 {
+		flag := resolveAlias(dns.Content[i])
+		disabled = flag.Tag == "!!bool" && strings.EqualFold(flag.Value, "false")
+	}
 	hasNameserver := false
 	for i := 0; i < len(dns.Content); i += 2 {
 		key, value := dns.Content[i], dns.Content[i+1]
@@ -525,6 +553,9 @@ func renderImportedDNSResolverFields(root *yaml.Node) (string, error) {
 			continue
 		}
 		if key.Value == "nameserver" {
+			if ns := resolveAlias(value); disabled && (ns.Tag == "!!null" || ns.Kind == yaml.SequenceNode && len(ns.Content) == 0) {
+				continue
+			}
 			hasNameserver = true
 		}
 		filtered.Content = append(filtered.Content, key, value)
@@ -585,41 +616,77 @@ func encodeYAMLNode(node *yaml.Node) (string, error) {
 }
 
 func validateProviderPaths(section *yaml.Node) error {
-	return visitProviderPaths(section, nil)
-}
-
-func rewriteProviderPaths(section *yaml.Node, profileDir string) error {
-	return visitProviderPaths(section, func(value *yaml.Node) {
-		if relativeProviderPath(value.Value) {
-			value.Value = filepath.Join(profileDir, value.Value)
-		}
-	})
-}
-
-func visitProviderPaths(section *yaml.Node, visit func(*yaml.Node)) error {
 	if section == nil {
 		return nil
 	}
-	if section.Kind != yaml.MappingNode {
-		return fmt.Errorf("must be a mapping")
-	}
 	for i := 1; i < len(section.Content); i += 2 {
 		provider := resolveAlias(section.Content[i])
-		if provider == nil || provider.Kind != yaml.MappingNode {
+		if j := mappingValueIndex(provider, "path"); j >= 0 && !isStringScalar(resolveAlias(provider.Content[j])) {
+			return fmt.Errorf("provider path must be a string")
+		}
+	}
+	return nil
+}
+
+// HTTP fetchers trust a fresh cache even after changing URLs. Scope the
+// generated path to the resource, not the entire profile (rules and node
+// selections can change without invalidating a subscription). Do not write
+// credentials into file names or mutate a shared YAML path alias in place.
+func rewriteProviderPaths(section *yaml.Node, profileDir, kind string) error {
+	if section == nil {
+		return nil
+	}
+	paths := make(map[*yaml.Node]string)
+	for i := 1; i < len(section.Content); i += 2 {
+		provider := resolveAlias(section.Content[i])
+		var spec struct {
+			Type   string
+			Path   string
+			URL    string
+			Header any
+		}
+		if err := provider.Decode(&spec); err != nil {
+			return fmt.Errorf("cannot read provider %q cache settings", section.Content[i-1].Value)
+		}
+		path := spec.Path
+		if strings.Contains(path, "://") {
 			continue
 		}
-		for fieldIndex := 0; fieldIndex < len(provider.Content); fieldIndex += 2 {
-			key, value := provider.Content[fieldIndex], provider.Content[fieldIndex+1]
-			if !isStringScalar(key) || key.Value != "path" {
+		if relativeProviderPath(path) {
+			path = filepath.Join(profileDir, path)
+		}
+		if strings.EqualFold(spec.Type, "http") && spec.URL != "" {
+			// Pathless HTTP providers already use the core's URL cache.
+			// A header can select a different account at the same URL.
+			if path == "" && spec.Header == nil {
 				continue
 			}
-			value = resolveAlias(value)
-			if !isStringScalar(value) {
-				return fmt.Errorf("provider path must be a string")
+			if path == "" {
+				path = filepath.Join(profileDir, "provider")
 			}
-			if visit != nil {
-				visit(value)
+			identity, err := yaml.Marshal([]any{kind, spec.URL, spec.Header})
+			if err != nil {
+				return err
 			}
+			digest := sha256.Sum256(identity)
+			ext := filepath.Ext(path)
+			path = fmt.Sprintf("%s.opensurge-%x%s", strings.TrimSuffix(path, ext), digest[:16], ext)
+		}
+		if path != spec.Path {
+			paths[provider] = path
+		}
+	}
+	for provider, path := range paths {
+		if j := mappingValueIndex(provider, "path"); j >= 0 {
+			node := *resolveAlias(provider.Content[j])
+			if provider.Content[j].Kind == yaml.AliasNode {
+				node.Anchor = ""
+			}
+			node.Value = path
+			provider.Content[j] = &node
+		} else {
+			// An inherited path from a YAML merge key needs a local override.
+			provider.Content = append(provider.Content, stringNode("path"), stringNode(path))
 		}
 	}
 	return nil

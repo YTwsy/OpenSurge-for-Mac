@@ -286,3 +286,98 @@ func TestMacTUNRoutesIPv4OnlyReadiness(t *testing.T) {
 		t.Fatalf("IPv4 readiness checks = %d", calls)
 	}
 }
+
+func TestDHCPDNSIsCapturedBeforeManualAndNeverRestoredAsExplicit(t *testing.T) {
+	f := mockDNS(t, nil)
+	mode, router := "DHCP", "192.168.1.1"
+	run, sc := runCommand, runSCQuery
+	runCommand = func(ctx context.Context, name string, args ...string) (string, error) {
+		switch args[0] {
+		case "-getinfo":
+			return mode + " Configuration\nIP address: 192.168.1.20\nSubnet mask: 255.255.255.0\nRouter: " + router, nil
+		case "-rn":
+			return "", nil
+		case "-setmanual":
+			mode = "Manual"
+			return "", nil
+		}
+		return run(ctx, name, args...)
+	}
+	runSCQuery = func(ctx context.Context, q string) (string, error) {
+		if mode == "Manual" && strings.HasSuffix(q, "/DNS") {
+			return "No such key", nil
+		}
+		return sc(ctx, q)
+	}
+	cfg := config.Default()
+	cfg.Gateway.Mode = config.GatewayModeSameWiFiDHCP
+	cfg.Gateway.LANIP = "192.168.1.20"
+	cfg.Gateway.UpstreamInterface = f.iface
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	cfg.Runtime.Dir = t.TempDir()
+	manual := ManualConfig{NetworkService: f.name, Interface: f.iface, IPv4: cfg.Gateway.LANIP, SubnetMask: "255.255.255.0", Router: router, RequireOriginalDNS: true}
+	ctx := t.Context()
+	query := runSCQuery
+	runSCQuery = func(ctx context.Context, q string) (string, error) {
+		data, err := query(ctx, q)
+		return strings.ReplaceAll(data, "192.168.1.1", "127.0.0.1"), err
+	}
+	if err := CaptureDHCPDNS(ctx, cfg, manual); err == nil || f.writes != 0 {
+		t.Fatalf("lost DHCP resolver before static: %v", err)
+	}
+	runSCQuery = query
+	if err := CaptureDHCPDNS(ctx, cfg, manual); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetManual(ctx, manual); err != nil {
+		t.Fatal(err)
+	}
+	if err := CaptureDHCPDNS(ctx, cfg, manual); err != nil {
+		t.Fatal(err)
+	}
+	dns, err := (SystemDNS{}).Prepare(ctx, f.iface)
+	if err != nil || len(dns.Resolvers) > 0 {
+		t.Fatalf("unexpected live manual DNS %v %v", dns, err)
+	}
+	check := func(snapshot runtime.SystemDNSSnapshot, want bool) {
+		t.Helper()
+		if err := RestoreDHCPResolvers(ctx, cfg, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if (len(snapshot.Resolvers) != 0) != want || len(snapshot.Servers) > 0 {
+			t.Fatalf("stale DNS or changed restore settings: %+v", snapshot)
+		}
+		if want {
+			if !slices.Equal(snapshot.Resolvers, []string{"192.168.1.1"}) || !slices.Equal(snapshot.Domains, []string{"home.arpa"}) {
+				t.Fatal(snapshot)
+			}
+			snapshot.Owned = true
+			if err := (SystemDNS{}).Enable(ctx, snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (SystemDNS{}).Restore(ctx, snapshot); err != nil || len(f.servers) > 0 {
+				t.Fatalf("restored explicit DNS %v, %v", f.servers, err)
+			}
+		}
+	}
+	check(dns, true)
+	other := dns
+	other.ServiceID = "other"
+	check(other, false)
+	router = "192.168.1.254"
+	check(dns, false)
+	router = manual.Router
+	mode = "DHCP"
+	check(dns, false)
+	mode = "Manual"
+	paths := runtime.NewPaths(cfg)
+	saved, err := paths.LoadDHCPDNS()
+	if err != nil || saved == nil {
+		t.Fatal(err)
+	}
+	saved.BootID = "previous-boot"
+	if err := paths.SaveDHCPDNS(saved); err != nil {
+		t.Fatal(err)
+	}
+	check(dns, false)
+}

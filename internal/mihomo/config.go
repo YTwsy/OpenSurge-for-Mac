@@ -124,43 +124,39 @@ func RenderConfig(cfg config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Exercise the DNS service over both transports even for profiles
+	// without self references. Keep non-DNS sections byte-for-byte intact.
+	dns, err := decodeSingleYAMLMapping([]byte(data.DNSResolverFields))
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256([]byte(data.DNSResolverFields))
+	probeName := "opensurge-ready-" + hex.EncodeToString(digest[:16]) + ".invalid"
+	if err := addDNSReadinessProbe(dns, probeName); err != nil {
+		return "", err
+	}
+	fields, err := encodeYAMLNode(dns)
+	if err != nil {
+		return "", err
+	}
+	data.DNSResolverFields = indentYAMLBlock(fields, "  ")
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
 		return "", err
 	}
-	if len(data.DNSReferences) > 0 || len(data.SystemDNSAdaptations) > 0 {
-		if hasSelfDNSReference(data.DNSReferences) {
-			root, err := decodeSingleYAMLMapping(out.Bytes())
-			if err != nil {
-				return "", err
-			}
-			// Stable for this final graph, and outside all user names. This is
-			// runtime-only policy; it never enters the saved subscription/desired.
-			digest := sha256.Sum256(out.Bytes())
-			probeName := "opensurge-ready-" + hex.EncodeToString(digest[:16]) + ".invalid"
-			if err := addDNSReadinessProbe(dnsValue(root, "dns"), probeName); err != nil {
-				return "", err
-			}
-			setPreparedField(root, dnsProbeKey, probeName)
-			setPreparedField(root, dnsBindingsKey, data.DNSReferences)
-			if len(data.SystemDNSAdaptations) > 0 {
-				setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
-			}
-			return encodeYAMLNode(root)
-		}
-		root := mappingNode()
-		if len(data.DNSReferences) > 0 {
-			setPreparedField(root, dnsBindingsKey, data.DNSReferences)
-		}
-		if len(data.SystemDNSAdaptations) > 0 {
-			setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
-		}
-		metadata, err := encodeYAMLNode(root)
-		if err != nil {
-			return "", err
-		}
-		out.WriteString("\n" + metadata)
+	root := mappingNode()
+	setPreparedField(root, dnsProbeKey, probeName)
+	if len(data.DNSReferences) > 0 {
+		setPreparedField(root, dnsBindingsKey, data.DNSReferences)
 	}
+	if len(data.SystemDNSAdaptations) > 0 {
+		setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
+	}
+	metadata, err := encodeYAMLNode(root)
+	if err != nil {
+		return "", err
+	}
+	out.WriteString("\n" + metadata)
 	return out.String(), nil
 }
 

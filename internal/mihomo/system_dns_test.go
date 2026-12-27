@@ -31,8 +31,17 @@ func TestSystemDNSPreservesPrivateResolversWithoutPublicFallback(t *testing.T) {
 	if strings.Contains(got, "fallback:") || strings.Contains(got, config.LocalSystemDNSServer) {
 		t.Fatal("system capture endpoint/router became public fallback")
 	}
-	if _, _, err := coordinateDNSResolvers(cfg, "nameserver: [system]\n", nil); err == nil || !strings.Contains(err.Error(), `dns.nameserver[0]="system"`) {
-		t.Fatalf("sole primary system DNS error = %v", err)
+	got, adaptations, err = coordinateDNSResolvers(cfg, "nameserver: [system, dhcp://system]\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := decodeSingleYAMLMapping([]byte(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreams := dnsValue(root, "nameserver").Content
+	if len(upstreams) != 2 || upstreams[0].Value != "192.168.1.1" || upstreams[1].Value != "udp://[fe80::1%25en0]:53" || len(adaptations) != 2 || adaptations[0].Action != "bound_captured" || adaptations[1].Effective != "192.168.1.1, udp://[fe80::1%25en0]:53" {
+		t.Fatalf("sole system resolver binding: %+v, %s", adaptations, got)
 	}
 	if _, _, err := coordinateDNSResolvers(cfg, "nameserver: [1.1.1.1]\nfake-ip-filter: [system]\nnameserver-policy: {system: 192.168.1.1}\n", nil); err != nil {
 		t.Fatal("domain named system is not a resolver cycle", err)
@@ -364,5 +373,20 @@ rules: ['MATCH,DIRECT']
 		if _, err := RenderPreparedConfig(final, "127.0.0.1:19090", "secret"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSystemDNSPrimaryRequiresSafeCapturedAddresses(t *testing.T) {
+	cfg := config.Default()
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	cfg.LocalSystemDNS.SnapshotCaptured = true
+	cfg.Gateway.LANIP = "192.168.1.20"
+	cfg.LocalSystemDNS.Resolvers = []string{"::1", "127.0.0.1", cfg.Gateway.LANIP, config.LocalSystemDNSServer, "198.18.0.42"}
+	if _, _, err := coordinateDNSResolvers(cfg, "nameserver: [dhcp://system]\n", nil); err == nil || !strings.Contains(err.Error(), "dns.nameserver[0]") || !strings.Contains(err.Error(), "Custom DNS") {
+		t.Fatalf("unsafe DNS: %v", err)
+	}
+	cfg.LocalSystemDNS.Resolvers = append(cfg.LocalSystemDNS.Resolvers, "192.168.1.1", "192.168.1.1")
+	if _, a, err := coordinateDNSResolvers(cfg, "nameserver: [dhcp://system]\n", nil); err != nil || len(a) != 1 || a[0].Effective != "192.168.1.1" {
+		t.Fatalf("filtered DNS: %+v, %v", a, err)
 	}
 }

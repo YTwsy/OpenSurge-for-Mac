@@ -97,15 +97,6 @@ func resolveProfileDNS(cfg config.Config, fields string, meta *dnsSourceMetadata
 	return fields, refs, adaptations, nil
 }
 
-func usableSystemDNSAddress(cfg config.Config, addr netip.Addr) bool {
-	addr = addr.Unmap().WithZone("")
-	return (addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast()) && !addr.IsLoopback() &&
-		addr.String() != config.LocalSystemDNSServer && addr.String() != cfg.DNS.Listen &&
-		addr.String() != cfg.Gateway.LANIP && addr.String() != config.DownstreamIPv6Gateway &&
-		!netip.MustParsePrefix("198.18.0.0/16").Contains(addr) &&
-		!netip.MustParsePrefix(config.MihomoFakeIPv6Range).Contains(addr)
-}
-
 // Only copy a direct, literal endpoint. A hostname, proxy fragment or self
 // reference could require the very node whose address we are bootstrapping.
 func nodeBootstrapResolver(cfg config.Config, root *yaml.Node) string {
@@ -124,7 +115,7 @@ func nodeBootstrapResolver(cfg config.Config, root *yaml.Node) string {
 				}
 				addr = endpoint.ip
 			}
-			if addr.Zone() == "" && usableSystemDNSAddress(cfg, addr) {
+			if addr.Zone() == "" && cfg.UsableSystemDNSAddress(addr) {
 				return raw
 			}
 		}
@@ -165,6 +156,19 @@ func remapDNSMetadata(meta *dnsSourceMetadata, original []dnsTarget, root *yaml.
 	return nil
 }
 
+func onlySystemPrimary(root *yaml.Node) bool {
+	list := dnsValue(root, "nameserver")
+	if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
+		return false
+	}
+	for _, child := range list.Content {
+		if classifySystemResolver(child.Value) != systemResolverPlain {
+			return false
+		}
+	}
+	return true
+}
+
 func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMetadata) (string, []SystemDNSAdaptation, error) {
 	if !cfg.ManageSystemDNS() {
 		return fields, nil, nil
@@ -181,6 +185,14 @@ func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMet
 	if err != nil {
 		return "", nil, err
 	}
+	dns := &cfg.LocalSystemDNS
+	if !dns.SnapshotCaptured && len(dns.Resolvers) == 0 && dns.PreviewSnapshot != nil && onlySystemPrimary(root) {
+		dns.Resolvers, dns.Domains, err = dns.PreviewSnapshot()
+		if err != nil {
+			return "", nil, fmt.Errorf("local_system_dns could not read original Mac DNS for dns.nameserver: %w; configure explicit upstreams in Custom DNS", err)
+		}
+		dns.SnapshotCaptured = true
+	}
 	var resolvers []string
 	for _, server := range cfg.LocalSystemDNS.Resolvers {
 		addr, err := netip.ParseAddr(server)
@@ -188,7 +200,7 @@ func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMet
 			return "", nil, fmt.Errorf("invalid original DNS server %q", server)
 		}
 		addr = addr.Unmap()
-		if !usableSystemDNSAddress(cfg, addr) {
+		if !cfg.UsableSystemDNSAddress(addr) {
 			continue
 		}
 		server = addr.String()
@@ -217,7 +229,8 @@ func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMet
 				present[strings.TrimSpace(child.Value)] = true
 			}
 		}
-		allowCaptured := fieldPath != "dns.nameserver" && fieldPath != "dns.fallback"
+		solePrimary := fieldPath == "dns.nameserver" && len(present) == 0
+		allowCaptured := solePrimary || (fieldPath != "dns.nameserver" && fieldPath != "dns.fallback")
 		next := sequenceNode()
 		changed := false
 		for i, child := range items {
@@ -236,7 +249,7 @@ func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMet
 			changed = true
 			entry := SystemDNSAdaptation{Field: path, Original: child.Value}
 			switch {
-			case fieldPath == "dns.nameserver" && len(present) == 0:
+			case solePrimary && len(resolvers) == 0:
 				solePrimaryHits = append(solePrimaryHits, fmt.Sprintf("%s=%q", path, child.Value))
 				continue
 			case fieldPath == "dns.fallback" && len(present) == 0:
@@ -304,7 +317,7 @@ func coordinateDNSResolvers(cfg config.Config, fields string, meta *dnsSourceMet
 	if len(solePrimaryHits) > 0 || len(unsupportedHits) > 0 {
 		var parts []string
 		if len(solePrimaryHits) > 0 {
-			parts = append(parts, fmt.Sprintf("local_system_dns cannot use a mihomo system resolver as the only primary nameserver (%s)", strings.Join(solePrimaryHits, ", ")))
+			parts = append(parts, fmt.Sprintf("local_system_dns has no usable original Mac DNS for the primary nameserver (%s)", strings.Join(solePrimaryHits, ", ")))
 		}
 		if len(unsupportedHits) > 0 {
 			parts = append(parts, fmt.Sprintf("local_system_dns cannot adapt parameterized mihomo system resolver (%s)", strings.Join(unsupportedHits, ", ")))

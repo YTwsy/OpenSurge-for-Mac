@@ -316,7 +316,7 @@ export function App() {
             {page === 'dashboard' && <DashboardPage overview={overview} onOpenConnections={openConnections} onOpenNetwork={action => go('network', action === 'cleanup' ? 'control' : action === 'stop' ? 'bottom' : 'none')} />}
             {page === 'network' && <NetworkPage overview={overview} onChanged={refresh} onNavigate={() => go('devices')} onNotify={notify} onOpenCustomDNS={() => {
               if (!go('sources')) return
-              history.replaceState({}, '', '/sources#custom-dns')
+              history.replaceState({ fromNetwork: true }, '', '/sources#custom-dns')
               setSourcesNavigationRequest(request => request + 1)
             }} />}
             {page === 'sources' && <SourcesPage overview={overview} onChanged={refresh} onNotify={notify} onOpenNetwork={target => go('network', target)} navigationRequest={sourcesNavigationRequest} onDirtyChange={setSourcesDirty} />}

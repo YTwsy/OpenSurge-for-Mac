@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/gateway"
 	"open-mihomo-gateway/internal/mihomo"
 	"open-mihomo-gateway/internal/runtime"
 )
@@ -503,7 +504,7 @@ func runPolicyWorkspace(ctx context.Context, configPath string, input PolicyWork
 			if err := mihomo.PrepareDevicePolicy(&candidate); err != nil {
 				return err
 			}
-			final, err := mihomo.RenderConfig(candidate)
+			final, err := mihomo.RenderConfig(gateway.WithDNSPreview(ctx, candidate))
 			if err != nil {
 				return err
 			}

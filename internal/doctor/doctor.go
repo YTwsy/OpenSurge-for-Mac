@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/gateway"
 	"open-mihomo-gateway/internal/ipv6packet"
 	"open-mihomo-gateway/internal/macosnetwork"
 	"open-mihomo-gateway/internal/mihomo"
@@ -92,7 +93,7 @@ func validateMihomoConfigWithEngine(cfg config.Config) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	copy := cfg
+	copy := gateway.WithDNSPreview(context.Background(), cfg)
 	copy.Runtime.Dir = dir
 	copy.Mihomo.Config = filepath.Join(dir, "mihomo.yaml")
 	paths := runtime.NewPaths(copy)

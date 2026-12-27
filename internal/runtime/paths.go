@@ -12,6 +12,7 @@ type Paths struct {
 	LogDir              string
 	StateFile           string
 	SystemDNSBackupFile string
+	DHCPDNSFile         string
 	DNSMasqConf         string
 	DNSMasqPIDFile      string
 	DNSMasqLog          string
@@ -31,6 +32,7 @@ func NewPaths(cfg config.Config) Paths {
 		Dir:                 dir,
 		LogDir:              filepath.Join(dir, "logs"),
 		StateFile:           filepath.Join(dir, "state.json"),
+		DHCPDNSFile:         filepath.Join(dir, "dhcp-dns.json"),
 		SystemDNSBackupFile: filepath.Join(dir, "system-dns-backups.json"),
 		DNSMasqConf:         filepath.Join(dir, "dnsmasq.conf"),
 		DNSMasqPIDFile:      filepath.Join(dir, "dnsmasq.pid"),

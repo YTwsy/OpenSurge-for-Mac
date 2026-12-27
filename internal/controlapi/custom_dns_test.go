@@ -328,7 +328,7 @@ func TestCustomDNSLegacyEmptyNameserverRecovery(t *testing.T) {
 func TestCustomDNSConflictPreviewTargetsOnlySelectedSnapshot(t *testing.T) {
 	server := newTestServer(t)
 	cfg := writeDNSPreviewAppliedBase(t, server.configPath, true)
-	const raw = "hosts: {other.example: 192.0.2.88}\ndns: {nameserver: [system]}\nproxies: [{name: private, type: http, server: 192.0.2.1, port: 8080, password: target-private-secret}]\nrules: ['MATCH,DIRECT']\n"
+	const raw = "hosts: {other.example: 192.0.2.88}\ndns: {nameserver: ['system#PROXY']}\nproxies: [{name: private, type: http, server: 192.0.2.1, port: 8080, password: target-private-secret}]\nrules: ['MATCH,DIRECT']\n"
 	source, err := server.importReader("Other", "mihomo_profile", "file:other.yaml", strings.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)

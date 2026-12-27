@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,47 +168,7 @@ func probePreparedDNS(ctx context.Context, state PreparedState) error {
 }
 
 func verifyPreparedDNSSockets(ctx context.Context, state PreparedState) error {
-	// OpenSurge's host is macOS, where lsof is a system tool. A query response
-	// alone cannot prove which process owns a UDP socket (Mihomo uses SO_REUSEADDR).
-	output, err := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strconv.Itoa(state.PID), "-i", "-FfPnT").Output()
-	if err != nil {
-		return fmt.Errorf("verify DNS socket ownership: %w", err)
-	}
-	tcp, udp, protocol, name, listening := false, false, "", "", false
-	finish := func() {
-		if name != state.DNSAddr {
-			return
-		}
-		if protocol == "TCP" && listening {
-			tcp = true
-		}
-		if protocol == "UDP" {
-			udp = true
-		}
-	}
-	for _, line := range strings.Split(string(output), "\n") {
-		if line == "" {
-			continue
-		}
-		switch line[0] {
-		case 'f':
-			finish()
-			protocol, name, listening = "", "", false
-		case 'P':
-			protocol = line[1:]
-		case 'n':
-			name = line[1:]
-		case 'T':
-			if line == "TST=LISTEN" {
-				listening = true
-			}
-		}
-	}
-	finish()
-	if !tcp || !udp {
-		return fmt.Errorf("current process does not own both DNS listeners (TCP=%t UDP=%t)", tcp, udp)
-	}
-	return nil
+	return verifyEngineListeners(ctx, state.PID, gatewayListeners("", "", state.DNSAddr))
 }
 
 func queryPreparedDNS(ctx context.Context, network, address, probeName string) error {

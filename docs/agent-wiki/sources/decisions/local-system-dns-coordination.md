@@ -37,15 +37,23 @@ UDP 与 TCP 53 都必须被劫持。LAN 路由器和链路本地 DNS 不保证�
 不等于主机解析已恢复，也不提供引擎崩溃后的网络 kill switch。
 
 只修改该服务的 DNS 服务器，不改搜索域、其他服务、系统 supplemental resolver、
-`/etc/resolver` 或 mDNS。原解析器只用于 `.lan`、`home.arpa`、私有反向域、该服务
+`/etc/resolver` 或 mDNS。原解析器用于 `.lan`、`home.arpa`、私有反向域、该服务
 搜索域的 `nameserver-policy`，以及订阅中显式声明为 `system` / `dhcp://system` 的
 辅助与策略解析器（`default-nameserver`、`direct-nameserver`、`proxy-server-nameserver`、
 `nameserver-policy`、`proxy-server-nameserver-policy`），保留显式导入的同名 policy。
 默认 blacklist 和 rule 模式为私有域保留真实地址；whitelist 保留导入过滤语义。
-主 `nameserver` 与 `fallback` 移除纯 `system` / `dhcp://system` 并保留显式上游。
-只有系统解析器的 `fallback` 会整项移除。原路由器不会自动进入这两个字段。
+主 `nameserver` 仅包含无参数的 `system` 或 `dhcp://system` 时，渲染阶段将它们展开为
+接管前的有效 Mac DNS 地址，按原顺序去重。若已有显式主上游，保留显式上游并移除系统引用。
+`fallback` 移除系统引用，移除后为空则省略整个字段。显式自定义 DNS 先于协同逻辑生效。
+这些处理不改写订阅、已选来源或自定义 DNS 草稿。
 
-停机校验和准备态暂时省略辅助与策略字段中的系统解析器。正式启动在写配置前读取
+DHCP 转手动 IPv4 前，Helper 从对应服务的 SystemConfiguration 读取自动 DNS 和搜索域，
+在 runtime 的 `dhcp-dns.json` 中单独保存。仅当同一开机周期、服务 UUID、接口、手动 IPv4、
+掩码、路由器匹配且没有手动 DNS 时复用。恢复 DHCP 后清理，下次切换前重新采集。
+这些地址仅供解析使用，系统恢复仍按原始 `Servers` 执行，自动获取对应空列表。
+来源卡片、预览、停机校验和准备态在主上游仅有系统引用时按需读取，运行中使用本次接管的原始快照。
+
+停机校验和准备态未读取快照时暂时省略辅助与策略字段中的系统解析器。正式启动在写配置前读取
 原 DNS，单独标记已完成捕获，重启引擎沿用运行快照。过滤自身、接管地址、loopback、
 fake 地址和不可用地址并去重。原 DNS 不可用时保留同字段的显式上游，空的可选项省略。
 省略 `default-nameserver` 会使用 mihomo 内置默认值。`x-opensurge-system-dns-adaptations`
@@ -58,10 +66,11 @@ fake 地址和不可用地址并去重。原 DNS 不可用时保留同字段的�
 来源、预览和应用都报告字段与依赖。临时值仅进入渲染结果，正式启动优先绑定可用原 DNS。
 原始字段与目标匹配的服务声明和来源跟随保留的 YAML 节点移动，新插入的地址独立标注为受管。
 
-若主 `nameserver` 仅含 `system`（无任何显式公网解析器），或任意解析器使用带参数的
-`system://`、`system#`、`system?`、`dhcp://system#` 等写法，在接管开启时仍必须拒绝，
-并报告精确字段路径与原值；改用显式解析器、开启自定义 DNS 的“完全替代订阅 DNS”模式，
-或明确关闭该协同功能。
+主上游只有系统引用且没有可用的原 DNS，或遇到 `system://`、`system#`、`system?`、
+`dhcp://system#` 等含参数写法时，报告原值和字段位置。用户可在自定义 DNS 的合并模式中覆盖
+`nameserver`，按需完全替代订阅 DNS，或关闭协同。旁路由和局域网 DHCP 接管的网络检查使用
+已保存的网络设置、当前来源和已保存的两份草稿。准备恢复资料和更改 Mac 地址前都重新检查。
+保存设置、放弃接管、停止和恢复都不依赖该检查通过。
 
 订阅自身 DNS 的引用绑定发生在最终解析配置合成后，正式端点仍为受管的 1053，
 不改变本页的系统 DNS 接管目的地址或恢复顺序。准备态如需自身 DNS，只开启同一核心的

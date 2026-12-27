@@ -135,14 +135,16 @@ type GatewayPlanRequest struct {
 }
 
 type GatewayPlan struct {
-	SchemaVersion int                   `json:"schema_version"`
-	Revision      string                `json:"revision"`
-	Topology      string                `json:"topology"`
-	Snapshot      macosnetwork.Snapshot `json:"snapshot"`
-	ProtectedIPv4 []string              `json:"protected_ipv4"`
-	DHCPServers   []string              `json:"dhcp_servers"`
-	Warnings      []string              `json:"warnings"`
-	Blockers      []string              `json:"blockers"`
+	DNSConflict          bool                         `json:"dns_conflict,omitempty"`
+	SystemDNSAdaptations []mihomo.SystemDNSAdaptation `json:"system_dns_adaptations,omitempty"`
+	SchemaVersion        int                          `json:"schema_version"`
+	Revision             string                       `json:"revision"`
+	Topology             string                       `json:"topology"`
+	Snapshot             macosnetwork.Snapshot        `json:"snapshot"`
+	ProtectedIPv4        []string                     `json:"protected_ipv4"`
+	DHCPServers          []string                     `json:"dhcp_servers"`
+	Warnings             []string                     `json:"warnings"`
+	Blockers             []string                     `json:"blockers"`
 }
 
 type NetworkActionResponse struct {

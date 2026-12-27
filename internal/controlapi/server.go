@@ -1,7 +1,7 @@
 package controlapi
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,7 @@ type Options struct {
 }
 
 type Server struct {
+	checkListeners        func(context.Context, config.Config) error
 	configPath            string
 	addr                  string
 	store                 *Store
@@ -89,6 +91,7 @@ type Server struct {
 	sleepPrevention       *sleepPreventionController
 	policyWorkspaceRunner PolicyWorkspaceRunner
 	dnsPreviewRunner      CustomDNSPreviewRunner
+	dnsPreviewConfig      dnsPreviewConfig
 	policyWorkspaceLease  policyWorkspaceLease
 	lan                   *lanAccessController
 	token                 string
@@ -216,6 +219,7 @@ func New(options Options) (*Server, error) {
 		options.RevealInFinder = revealPathInFinder
 	}
 	server := &Server{
+		checkListeners:        mihomo.CheckGatewayListeners,
 		configPath:            configPath,
 		addr:                  options.Addr,
 		store:                 store,
@@ -224,6 +228,7 @@ func New(options Options) (*Server, error) {
 		configRunner:          options.ConfigRunner,
 		policyWorkspaceRunner: options.PolicyRunner,
 		dnsPreviewRunner:      options.DNSPreviewRunner,
+		dnsPreviewConfig:      gateway.WithDNSPreview,
 		discoverNetwork:       options.DiscoverNetwork,
 		discoverDefault:       options.DiscoverDefault,
 		listInterfaces:        options.ListInterfaces,
@@ -873,6 +878,16 @@ func (s *Server) handleGatewayPlan(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if cfg.Gateway.Mode == config.GatewayModeSameWiFiDHCP || cfg.Gateway.Mode == config.GatewayModeSameLAN {
+		preview, dnsErr := s.takeoverDNS(r.Context(), cfg)
+		if dnsErr != nil {
+			plan.Blockers = append(plan.Blockers, dnsErr.Error())
+		} else {
+			plan.SystemDNSAdaptations = preview.SystemDNSAdaptations
+			plan.DNSConflict = len(preview.Blockers) > 0
+			plan.Blockers = append(plan.Blockers, preview.Blockers...)
+		}
+	}
 	writeJSON(w, http.StatusOK, plan)
 }
 
@@ -1281,28 +1296,72 @@ func validateClientAcceptance(cfg config.Config, clientIPv4 string) error {
 	if err != nil {
 		return fmt.Errorf("load leases: %w", err)
 	}
-	matched := false
+	var mac string
 	for _, lease := range leases {
 		if lease.IP == clientIPv4 && lease.Online {
-			matched = true
+			mac = lease.MAC
 			break
 		}
 	}
-	if !matched {
+	if mac == "" {
 		return fmt.Errorf("no active DHCP lease for %s", clientIPv4)
 	}
-	dnsLog, _ := os.ReadFile(paths.DNSMasqLog)
-	if !bytes.Contains(dnsLog, []byte("DHCPACK")) || !bytes.Contains(dnsLog, []byte(clientIPv4)) {
+	// Both logs start afresh with the service. Match complete records, and
+	// discard a previous lease holder's DNS evidence if an IP is reassigned.
+	var ack, query bool
+	scanClientLog(paths.DNSMasqLog, func(line string) bool {
+		if _, msg, ok := strings.Cut(line, "]: "); ok {
+			line = msg
+		}
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) >= 3 && fields[0] == "DHCPACK("+cfg.Gateway.Interface+")" && fields[1] == clientIPv4:
+			ack = strings.EqualFold(fields[2], mac)
+			if !ack {
+				query = false
+			}
+		case ack && len(fields) == 4 && strings.HasPrefix(fields[0], "query[") && fields[2] == "from" && fields[3] == clientIPv4:
+			query = true
+		}
+		return false
+	})
+	if !ack {
 		return fmt.Errorf("DHCPACK evidence for %s was not found", clientIPv4)
 	}
-	if !bytes.Contains(dnsLog, []byte("from "+clientIPv4)) {
+	if !query {
 		return fmt.Errorf("DNS query evidence from %s was not found", clientIPv4)
 	}
-	mihomoLog, _ := os.ReadFile(paths.MihomoLog)
-	if !bytes.Contains(mihomoLog, []byte(clientIPv4)) {
+	// The flow log identifies the source, but does not encode the inbound
+	// type. Keep the separate confirmation that no explicit proxy is set.
+	if !scanClientLog(paths.MihomoLog, func(line string) bool {
+		if _, msg, ok := strings.Cut(line, ` level=info msg="`); ok {
+			line = msg
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 || (fields[0] != "[TCP]" && fields[0] != "[UDP]") || fields[2] != "-->" {
+			return false
+		}
+		source, err := netip.ParseAddrPort(fields[1])
+		return err == nil && source.Addr().String() == clientIPv4
+	}) {
 		return fmt.Errorf("mihomo TUN source evidence for %s was not found", clientIPv4)
 	}
 	return nil
+}
+
+func scanClientLog(path string, match func(string) bool) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		if match(scanner.Text()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleNetworkDiscovery(w http.ResponseWriter, r *http.Request) {
@@ -1363,8 +1422,14 @@ func (s *Server) handleNetworkDefaults(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == config.GatewayModeSameWiFiDHCP {
 		result.BypassGateway = snapshot.Router
-		result.BypassDNS = append([]string(nil), snapshot.DNS...)
-		if len(result.BypassDNS) == 0 && snapshot.Router != "" {
+		// DHCP option 6 contains only IPv4 addresses. Preserve the full
+		// service DNS list in the snapshot for recovery and DNS coordination.
+		for _, server := range snapshot.DNS {
+			if addr, err := netip.ParseAddr(server); err == nil && addr.Is4() {
+				result.BypassDNS = append(result.BypassDNS, server)
+			}
+		}
+		if router, err := netip.ParseAddr(snapshot.Router); len(result.BypassDNS) == 0 && err == nil && router.Is4() {
 			result.BypassDNS = []string{snapshot.Router}
 		}
 		start, end, rangeErr := suggestDHCPRange(snapshot, cfg.DevicePolicy.ProtectedIPv4)
@@ -1410,6 +1475,9 @@ func (s *Server) handleRecoveryPrepare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "static_config_invalid", fmt.Sprintf("configured Mac LAN IPv4 %s is incompatible with router %s and subnet mask %s: %v", cfg.Gateway.LANIP, snapshot.Router, snapshot.SubnetMask, err))
 		return
 	}
+	if !s.requireTakeoverReady(w, r, cfg, nil) {
+		return
+	}
 	state := RecoveryState{StaticIntentTracked: true, SchemaVersion: SchemaVersion, Stage: RecoveryPrepared, Topology: cfg.Gateway.Mode, NetworkService: snapshot.NetworkService, OriginalIPv4: snapshot.IPv4, OriginalRouter: snapshot.Router, Required: true, NetworkSnapshot: &snapshot}
 	if err := s.store.SaveRecovery(state); err != nil {
 		writeError(w, http.StatusInternalServerError, "recovery_write_failed", err.Error())
@@ -1440,6 +1508,9 @@ func (s *Server) handleApplyStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	manual := manualConfigForSnapshot(cfg, *snapshot)
+	if !s.requireTakeoverReady(w, r, cfg, &manual) {
+		return
+	}
 	if state.Stage == RecoveryApplyingStatic {
 		// A laptop can move to another LAN on the same Wi-Fi interface.
 		// Do not replay a previous static address there.

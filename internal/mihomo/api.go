@@ -548,13 +548,10 @@ func proxyHealthFromRecord(cfg config.Config, proxy proxyRecord, providerOnly bo
 		} else {
 			health.Status = "unreachable"
 		}
-	} else if health.Probeable && proxy.Alive != nil {
-		if !*proxy.Alive {
-			health.Status = "unreachable"
-		} else if !providerOnly {
-			// Provider nodes start with alive=true before their first test.
-			health.Status = "reachable"
-		}
+	} else if health.Probeable && proxy.Alive != nil && !*proxy.Alive {
+		// The core initializes nodes and groups with alive=true. Only a
+		// positive delay measurement is evidence of a successful probe.
+		health.Status = "unreachable"
 	}
 	return health
 }
