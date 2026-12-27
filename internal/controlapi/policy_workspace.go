@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/gateway"
 	"open-mihomo-gateway/internal/mihomo"
 	"open-mihomo-gateway/internal/runtime"
 )
@@ -27,6 +28,7 @@ type PolicyWorkspaceRequest struct {
 }
 
 type PolicyWorkspaceInput struct {
+	PreviewSourceDigest  string                    `json:"preview_source_digest,omitempty"`
 	Request              PolicyWorkspaceRequest    `json:"request"`
 	Revision             string                    `json:"revision"`
 	ExpectedGatewayState string                    `json:"expected_gateway_state"`
@@ -266,6 +268,9 @@ func policyWorkspaceProfilePath(configPath, digest string) string {
 }
 
 func workspaceCandidate(configPath string, cfg config.Config, input PolicyWorkspaceInput) (config.Config, *policyWorkspaceBase, error) {
+	if input.PreviewSourceDigest != "" {
+		return cfg, nil, fmt.Errorf("a preview source cannot be applied")
+	}
 	return materializeWorkspaceCandidate(configPath, cfg, input, nil)
 }
 
@@ -499,7 +504,7 @@ func runPolicyWorkspace(ctx context.Context, configPath string, input PolicyWork
 			if err := mihomo.PrepareDevicePolicy(&candidate); err != nil {
 				return err
 			}
-			final, err := mihomo.RenderConfig(candidate)
+			final, err := mihomo.RenderConfig(gateway.WithDNSPreview(ctx, candidate))
 			if err != nil {
 				return err
 			}
@@ -533,20 +538,14 @@ func runPolicyWorkspace(ctx context.Context, configPath string, input PolicyWork
 		}
 		health.Proxies = mihomo.VisibleProxyHealth(health.Proxies)
 		if input.Request.Action == "test" {
-			available := make(map[string]mihomo.ProxyHealth)
-			for _, proxy := range health.Proxies {
-				available[proxy.Name] = proxy
-			}
-			names := uniqueProxyNames(input.Request.Names)
-			for _, name := range names {
-				proxy, ok := available[name]
-				if !ok || !proxy.Probeable {
-					return fmt.Errorf("node is unavailable or cannot be tested")
-				}
+			names, available := resolveProxyTests(health.Proxies, uniqueProxyNames(input.Request.Names))
+			if available == nil {
+				return fmt.Errorf("node is unavailable or cannot be tested")
 			}
 			response.Results = measurePolicyWorkspaceNodes(ctx, names, func(ctx context.Context, name string) mihomo.ProxyDelayResult {
-				url, timeout := proxyHealthProbe(available[name], health.TestURL)
-				return mihomo.MeasureProxyDelay(ctx, apiConfig, name, url, timeout)
+				proxy := available[name]
+				url, timeout := proxyHealthProbe(proxy, health.TestURL)
+				return mihomo.MeasureProxyHealthDelay(ctx, apiConfig, proxy, url, timeout)
 			})
 			if err := ctx.Err(); err != nil {
 				return err

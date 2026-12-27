@@ -87,6 +87,13 @@ func (m Manager) StartContext(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("prepared mihomo config: %w", err)
 	}
+	listeners, dnsAddress, err := writtenListeners(rendered, m.cfg.Mihomo.APIAddr)
+	if err != nil {
+		return 0, fmt.Errorf("read mihomo listeners: %w", err)
+	}
+	if err := checkAvailableListeners(ctx, listeners); err != nil {
+		return 0, err
+	}
 	dnsProbe, err := finalDNSProbeName(string(rendered))
 	if err != nil {
 		return 0, err
@@ -104,11 +111,17 @@ func (m Manager) StartContext(ctx context.Context) (int, error) {
 	}); err != nil {
 		return m.failedStart(pid, err)
 	}
+	if err := m.waitForReadiness(ctx, pid, "listeners", apiStartupTimeout, 2*time.Second, func(ctx context.Context) (bool, error) {
+		err := verifyEngineListeners(ctx, pid, listeners)
+		return err == nil, err
+	}); err != nil {
+		return m.failedStart(pid, err)
+	}
 	if err := m.waitForAPI(ctx, pid, apiStartupTimeout); err != nil {
 		return m.failedStart(pid, err)
 	}
-	if dnsProbe != "" {
-		if err := m.waitForDNS(ctx, pid, dnsProbe, 10*time.Second); err != nil {
+	if dnsProbe != "" && dnsAddress != "" {
+		if err := m.waitForDNS(ctx, pid, dnsAddress, dnsProbe, 10*time.Second); err != nil {
 			return m.failedStart(pid, err)
 		}
 	}
@@ -125,12 +138,12 @@ func (m Manager) StartContext(ctx context.Context) (int, error) {
 	return pid, nil
 }
 
-func (m Manager) waitForDNS(ctx context.Context, pid int, probeName string, timeout time.Duration) error {
+func (m Manager) waitForDNS(ctx context.Context, pid int, address, probeName string, timeout time.Duration) error {
 	return m.waitForReadiness(ctx, pid, "DNS", timeout, 2*time.Second, func(probeCtx context.Context) (bool, error) {
-		err := verifyPreparedDNSSockets(probeCtx, PreparedState{PID: pid, DNSAddr: "*:1053"})
+		err := verifyPreparedDNSSockets(probeCtx, PreparedState{PID: pid, DNSAddr: address})
 		if err == nil {
 			for _, network := range []string{"udp", "tcp"} {
-				err = queryPreparedDNS(probeCtx, network, gatewayDNSEndpoint, probeName)
+				err = queryPreparedDNS(probeCtx, network, dnsProbeAddress(address), probeName)
 				if err != nil {
 					break
 				}

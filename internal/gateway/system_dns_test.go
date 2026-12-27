@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"open-mihomo-gateway/internal/config"
+	"open-mihomo-gateway/internal/mihomo"
 	"open-mihomo-gateway/internal/runtime"
 )
 
@@ -387,5 +388,64 @@ func TestMacTUNIPv6RestartUsesAppliedPreference(t *testing.T) {
 		if err := m.Stop(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSystemDNSCaptureMarkerForStartAndRestart(t *testing.T) {
+	m, _, engine, _ := dnsLifecycleFixture(t)
+	var snapshots []bool
+	m.deps.newMihomo = func(cfg config.Config, _ runtime.Paths) mihomoService {
+		snapshots = append(snapshots, cfg.LocalSystemDNS.SnapshotCaptured)
+		return engine
+	}
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) < 2 || snapshots[0] || !snapshots[len(snapshots)-1] {
+		t.Fatalf("capture boundary: %v", snapshots)
+	}
+	snapshots = nil
+	if err := m.RestartMihomo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) == 0 || !snapshots[0] {
+		t.Fatalf("lost capture marker on restart: %v", snapshots)
+	}
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	empty := appliedConfigFromState(m.cfg, runtime.State{LocalSystemDNS: &runtime.SystemDNSSnapshot{}})
+	if !empty.LocalSystemDNS.SnapshotCaptured || m.cfg.LocalSystemDNS.SnapshotCaptured {
+		t.Fatal("empty snapshot mistaken for a preview or persisted to desired config")
+	}
+}
+
+func TestDNSPreviewReusesRunningSnapshotUntilNextPreview(t *testing.T) {
+	cfg := config.Default()
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	cfg.Runtime.Dir = t.TempDir()
+	cfg.Gateway.UpstreamInterface = "fixture0"
+	update := func(address string) {
+		t.Helper()
+		state := runtime.State{LocalSystemDNS: &runtime.SystemDNSSnapshot{Owned: true, Interface: "fixture0", Resolvers: []string{address}}}
+		if err := runtime.SaveState(runtime.NewPaths(cfg).StateFile, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(candidate config.Config, expected string) {
+		t.Helper()
+		items, err := mihomo.CheckComposedProfileDNS(candidate, []byte("dns: {nameserver: [system]}\nrules: ['MATCH,DIRECT']\n"))
+		if err != nil || len(items) != 1 || items[0].Effective != expected {
+			t.Fatalf("adaptations=%+v err=%v", items, err)
+		}
+	}
+	update("192.168.1.1")
+	preview := WithDNSPreview(t.Context(), cfg)
+	check(preview, "192.168.1.1")
+	update("192.168.2.1")
+	check(preview, "192.168.1.1")
+	check(WithDNSPreview(t.Context(), cfg), "192.168.2.1")
+	if config.Render(preview) != config.Render(cfg) {
+		t.Fatal("original upstream leaked into desired configuration")
 	}
 }

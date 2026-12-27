@@ -163,8 +163,33 @@ rules: ["MATCH,Manual"]
 		if err := SelectProxyGroup(ctx, apiCfg, "Manual", "provider-node"); err != nil {
 			return err
 		}
+		providerNode := func() (ProxyHealth, error) {
+			health, err := FetchProxyHealth(ctx, apiCfg)
+			if err != nil {
+				return ProxyHealth{}, err
+			}
+			for _, node := range health.Proxies {
+				if node.Name == "provider-node" && node.Provider == "subscription" && node.Probeable {
+					return node, nil
+				}
+			}
+			return ProxyHealth{}, fmt.Errorf("missing provider node in health: %+v", health.Proxies)
+		}
+		node, err := providerNode()
+		if err != nil {
+			return err
+		}
+		probe := MeasureProxyHealthDelay(ctx, apiCfg, node, origin.URL+"/generate_204", 2*time.Second)
+		if probe.Status != "reachable" || probe.DelayMS <= 0 {
+			return fmt.Errorf("provider probe failed: %+v", probe)
+		}
+		node, err = providerNode()
+		if err != nil || node.DelayMS != probe.DelayMS || node.TestedAt == "" || node.Status != "reachable" {
+			return fmt.Errorf("provider delay lost on refresh: %+v, %v", node, err)
+		}
+		beforeDirectProbe := probes.Load()
 		result := MeasureProxyDelay(ctx, apiCfg, "extension-node", origin.URL+"/generate_204", 2*time.Second)
-		if result.Status != "reachable" || probes.Load() == 0 {
+		if result.Status != "reachable" || probes.Load() <= beforeDirectProbe {
 			return fmt.Errorf("real local probe failed: %+v requests=%d", result, probes.Load())
 		}
 		// This proxy server can only be reached through the imported hosts
@@ -258,4 +283,129 @@ func assertPreparedRuntimeNoIngress(ctx context.Context, cfg config.Config) erro
 		return fmt.Errorf("runtime TUN is not disabled: %v", runtimeConfig["tun"])
 	}
 	return nil
+}
+
+// Both names and provider labels can contain characters that need path
+// escaping. The two different outcomes must survive a controller refresh.
+func TestPreparedProviderIdentityRealCore(t *testing.T) {
+	binary := os.Getenv("OMG_PREPARED_MIHOMO_BINARY")
+	if binary == "" {
+		t.Skip("set OMG_PREPARED_MIHOMO_BINARY to the current patched core")
+	}
+	const name = " 香港 / 50% "
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(10 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	var rejected atomic.Int32
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rejected.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer blocked.Close()
+	_, port, err := net.SplitHostPort(blocked.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Runtime.Dir = t.TempDir()
+	cfg.Mihomo.Binary, err = filepath.Abs(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mihomo.Config = filepath.Join(cfg.Runtime.Dir, "gateway.yaml")
+	cfg.Mihomo.ProfileMode = config.MihomoProfileModeImported
+	cfg.Mihomo.Profile = filepath.Join(cfg.Runtime.Dir, "source.yaml")
+	source := fmt.Sprintf(`proxy-providers:
+  "订阅 / A":
+    type: inline
+    payload: [{name: %q, type: direct}]
+  B:
+    type: inline
+    payload: [{name: %q, type: http, server: 127.0.0.1, port: %s}]
+proxy-groups:
+  - {name: First, type: select, use: ["订阅 / A"]}
+  - {name: Second, type: select, use: [B]}
+  - {name: Both, type: select, proxies: [DIRECT], use: [B, "订阅 / A"]}
+  - {name: Automatic, type: url-test, use: ["订阅 / A"], url: %q}
+  - {name: Failover, type: fallback, use: ["订阅 / A"], url: %q}
+  - {name: Balance, type: load-balance, use: ["订阅 / A"], url: %q}
+rules: ['MATCH,DIRECT']
+`, name, name, port, origin.URL, origin.URL, origin.URL)
+	if err := os.WriteFile(cfg.Mihomo.Profile, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	final, err := RenderConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := Prepare(t.Context(), cfg, final)
+	if err != nil {
+		logPreparedFailure(t, cfg)
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := StopPrepared(cfg); err != nil {
+			t.Error(err)
+		}
+	}()
+	api := PreparedConfig(cfg, state)
+	if err := assertPreparedRuntimeNoIngress(t.Context(), api); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := FetchProxyGroups(t.Context(), api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := proxyGroupByName(groups, "First")
+	second, _ := proxyGroupByName(groups, "Second")
+	both, _ := proxyGroupByName(groups, "Both")
+	a, b := first.selectionKey(name), second.selectionKey(name)
+	if a == b || a == name || b == name || first.SelectedProbeID != a || second.SelectedProbeID != b ||
+		len(both.OptionProbeIDs) != 3 || both.OptionProbeIDs[1] != b || both.OptionProbeIDs[2] != a || both.selectionKey(name) != b {
+		t.Fatalf("provider membership lost: %+v", groups)
+	}
+	for _, groupName := range []string{"Automatic", "Failover", "Balance"} {
+		group, ok := proxyGroupByName(groups, groupName)
+		if !ok || group.selectionKey(name) != a || (groupName != "Balance" && group.SelectedProbeID != a) {
+			t.Fatalf("missing provider on %s: %+v", groupName, group)
+		}
+	}
+	if err := SelectProxyGroup(t.Context(), api, "Both", name); err != nil {
+		t.Fatal(err)
+	}
+	groups, err = FetchProxyGroups(t.Context(), api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected, _ := proxyGroupByName(groups, "Both"); selected.Selected != name || selected.SelectedProbeID != b {
+		t.Fatalf("selector did not choose the first exact match: %+v", selected)
+	}
+	read := func() map[string]ProxyHealth {
+		snapshot, err := FetchProxyHealth(t.Context(), api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes := map[string]ProxyHealth{}
+		for _, p := range snapshot.Proxies {
+			if p.Name == name {
+				nodes[p.ProbeKey()] = p
+			}
+		}
+		return nodes
+	}
+	nodes := read()
+	if len(nodes) != 2 || nodes[a].Provider != "订阅 / A" || nodes[b].Provider != "B" {
+		t.Fatalf("missing scoped leaves: %+v", nodes)
+	}
+	for _, id := range []string{a, b} {
+		result := MeasureProxyHealthDelay(t.Context(), api, nodes[id], origin.URL, 2*time.Second)
+		if result.Name != name || result.ProbeID != id || (result.Status == "reachable") != (id == a) {
+			t.Fatalf("incorrect scoped result: %+v", result)
+		}
+	}
+	if nodes := read(); nodes[a].DelayMS <= 0 || nodes[b].Status != "unreachable" || rejected.Load() != 1 {
+		t.Fatalf("provider history crossed: %+v, rejected=%d", nodes, rejected.Load())
+	}
 }

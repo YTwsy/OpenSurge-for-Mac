@@ -247,3 +247,96 @@ func TestCustomDNSWildcardAliasSpecificity(t *testing.T) {
 		t.Fatal("wildcard alias cycle was not detected")
 	}
 }
+
+func TestCustomDNSReplaceModeAndDigestCompatibility(t *testing.T) {
+	legacy := customDoc("hosts: {nas.home.arpa: 192.0.2.8}\ndns: {nameserver: [223.5.5.5]}\n")
+	explicitMerge := legacy
+	explicitMerge.Mode = CustomDNSModeMerge
+	normLegacy, err := NormalizeCustomDNS(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normMerge, err := NormalizeCustomDNS(explicitMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normMerge.Mode != "" || CustomDNSDigest(normLegacy) != CustomDNSDigest(normMerge) {
+		t.Fatalf("merge mode changed legacy digest: legacy=%+v merge=%+v", normLegacy, normMerge)
+	}
+	replaceDoc := legacy
+	replaceDoc.Mode = CustomDNSModeReplace
+	normReplace, err := NormalizeCustomDNS(replaceDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CustomDNSDigest(normReplace) == CustomDNSDigest(normLegacy) {
+		t.Fatal("replace mode must produce a distinct digest from merge mode")
+	}
+	if _, err := NormalizeCustomDNS(CustomDNSDocument{SchemaVersion: 1, Enabled: true, Mode: "invalid", YAML: "dns: {}\n"}); err == nil {
+		t.Fatal("accepted unsupported custom DNS mode")
+	}
+	if _, err := NormalizeCustomDNS(customDoc("dns: {nameserver: []}\n")); err == nil {
+		t.Fatal("accepted empty nameserver list")
+	}
+
+	source := []byte(`hosts:
+  node.airport.example: 198.51.100.10
+dns:
+  nameserver: [system]
+  direct-nameserver: [system#PROXY]
+  nameserver-policy:
+    'geosite:private': [system]
+    'geosite:cn': [system]
+  fake-ip-filter-mode: whitelist
+  fake-ip-filter: [inherited.example]
+rules: ['MATCH,DIRECT']
+`)
+	composed, err := ComposeCustomDNS(source, normReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(composed.ProfileYAML, "system") || strings.Contains(composed.ProfileYAML, "geosite:private") || strings.Contains(composed.ProfileYAML, "inherited.example") {
+		t.Fatalf("replace mode leaked subscription DNS:\n%s", composed.ProfileYAML)
+	}
+	if !strings.Contains(composed.ProfileYAML, "node.airport.example") || !strings.Contains(composed.ProfileYAML, "223.5.5.5") {
+		t.Fatalf("replace mode dropped subscription hosts or custom nameserver:\n%s", composed.ProfileYAML)
+	}
+	cfg := config.Default()
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	cfg.LocalSystemDNS.Enabled = true
+	if _, err := CheckComposedProfileDNS(cfg, []byte(composed.ProfileYAML)); err != nil {
+		t.Fatalf("replaced profile failed DNS checks: %v", err)
+	}
+
+	// Replace mode with empty dns falls back to managed default upstreams.
+	emptyReplace := CustomDNSDocument{SchemaVersion: 1, Enabled: true, Mode: CustomDNSModeReplace, YAML: "hosts: {}\ndns: {}\n"}
+	fallbackComposed, err := ComposeCustomDNS(source, emptyReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fallbackComposed.ProfileYAML, "1.1.1.1") || strings.Contains(fallbackComposed.ProfileYAML, "system") {
+		t.Fatalf("empty replace mode did not apply default upstreams:\n%s", fallbackComposed.ProfileYAML)
+	}
+}
+
+func TestCustomDNSReplaceDropsOriginalListenerIdentity(t *testing.T) {
+	doc := customDoc("dns: {nameserver: ['127.0.0.1:7874']}\n")
+	doc.Mode = CustomDNSModeReplace
+	composed, err := ComposeCustomDNS([]byte(selfDNSFixture), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	if _, err := CheckComposedProfileDNS(cfg, []byte(composed.ProfileYAML)); err != nil {
+		t.Fatal(err)
+	}
+	doc.YAML = "dns: {nameserver: ['127.0.0.1:1053']}\n"
+	composed, err = ComposeCustomDNS([]byte(selfDNSFixture), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckComposedProfileDNS(cfg, []byte(composed.ProfileYAML)); err == nil || !strings.Contains(err.Error(), "1053") {
+		t.Fatalf("failed to protect managed listener: %v", err)
+	}
+}

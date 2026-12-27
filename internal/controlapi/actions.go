@@ -89,18 +89,37 @@ func (DirectRunner) StartPolicyWorkspace(ctx context.Context, configPath string,
 	})
 }
 
-func (DirectRunner) SetManual(ctx context.Context, _ string, cfg macosnetwork.ManualConfig) error {
+func (DirectRunner) SetManual(ctx context.Context, configPath string, manual macosnetwork.ManualConfig) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("privileged helper is required")
 	}
-	return macosnetwork.SetManual(ctx, cfg)
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	return runtime.WithLifecycleLock(cfg, func() error {
+		if err := macosnetwork.CaptureDHCPDNS(ctx, cfg, manual); err != nil {
+			return fmt.Errorf("capture DNS before changing IPv4: %w", err)
+		}
+		return macosnetwork.SetManual(ctx, manual)
+	})
 }
 
-func (DirectRunner) SetDHCP(ctx context.Context, _ string, service string) error {
+func (DirectRunner) SetDHCP(ctx context.Context, configPath string, service string) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("privileged helper is required")
 	}
-	return macosnetwork.SetDHCP(ctx, service)
+	if err := macosnetwork.SetDHCP(ctx, service); err != nil {
+		return err
+	}
+	// A cleanup failure cannot prevent recovery of the Mac. A DHCP-mode
+	// service will never consume the old static-transition snapshot.
+	if cfg, err := config.LoadRecovery(configPath); err == nil {
+		if err := runtime.NewPaths(cfg).SaveDHCPDNS(nil); err != nil {
+			log.Printf("clear DHCP DNS snapshot: %v", err)
+		}
+	}
+	return nil
 }
 
 func (DirectRunner) ProbeDHCP(ctx context.Context, _ string, interfaceName string, timeout time.Duration) ([]string, error) {

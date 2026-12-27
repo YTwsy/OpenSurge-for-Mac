@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type PolicyTestObserver } from '../api'
+import { probeKey } from '../proxyHealth'
 import { watchVisibleRefresh } from '../visibility'
 import type { PolicyWorkspaceRequest, PolicyWorkspaceSnapshot } from '../types'
 
@@ -128,14 +129,15 @@ export function usePolicyWorkspace(refreshKey: string) {
         await mutate({ action: 'test', names: batch }, {
           signal: controller.signal,
           onResult: result => {
-            if (!mounted.current || controller.signal.aborted || !batch.includes(result.name) || testOwners.current.get(result.name) !== owner) return
+            const key = probeKey(result)
+            if (!mounted.current || controller.signal.aborted || !batch.includes(key) || testOwners.current.get(key) !== owner) return
             setSnapshot(current => current && ({
               ...current,
-              health: { ...current.health, proxies: current.health.proxies.map(proxy => proxy.name === result.name ? {
+              health: { ...current.health, proxies: current.health.proxies.map(proxy => probeKey(proxy) === key ? {
                 ...proxy, status: result.status, delay_ms: result.delay_ms, tested_at: result.tested_at, error: result.error,
               } : proxy) },
             }))
-            finished([result.name])
+            finished([key])
           },
         })
         finished(batch)
@@ -148,6 +150,6 @@ export function usePolicyWorkspace(refreshKey: string) {
     }
   }, [mutate])
 
-  const byName = useMemo(() => new Map(snapshot?.health.proxies.map(proxy => [proxy.name, proxy]) ?? []), [snapshot])
+  const byName = useMemo(() => new Map(snapshot?.health.proxies.map(proxy => [probeKey(proxy), proxy]) ?? []), [snapshot])
   return { snapshot, byName, loading, error, testing, refresh, select, test }
 }

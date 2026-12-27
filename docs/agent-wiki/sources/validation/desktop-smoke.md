@@ -8,6 +8,14 @@ production app. The shared frontend defaults to the stable release, `v0.3.0`;
 release builds override `OPENSURGE_RELEASE_TAG`. The shared series catalog
 `packaging/release-codenames.json` supplies Verdilion for v0.3 builds.
 
+After `make web-build`, run `python3 tests/desktop/test_source_import.py`
+in a logged-in macOS session. It builds a temporary copy of the Wails host
+with an automated WKOpenPanel delegate, and starts a real Control Service
+with a fresh store and disconnected Helper. It checks 19,986-byte, 8 MiB and
+10 MiB YAML drafts against the original bytes, filenames and validation state
+after both file input and DOM drop. This covers WebKit file handles and the
+native relay. Use step 2 below for physical Finder gestures and panel interaction.
+
 Use the isolated fixture for actions, restart and failure tests:
 
 ```sh

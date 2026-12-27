@@ -124,35 +124,39 @@ func RenderConfig(cfg config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Exercise the DNS service over both transports even for profiles
+	// without self references. Keep non-DNS sections byte-for-byte intact.
+	dns, err := decodeSingleYAMLMapping([]byte(data.DNSResolverFields))
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256([]byte(data.DNSResolverFields))
+	probeName := "opensurge-ready-" + hex.EncodeToString(digest[:16]) + ".invalid"
+	if err := addDNSReadinessProbe(dns, probeName); err != nil {
+		return "", err
+	}
+	fields, err := encodeYAMLNode(dns)
+	if err != nil {
+		return "", err
+	}
+	data.DNSResolverFields = indentYAMLBlock(fields, "  ")
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
 		return "", err
 	}
+	root := mappingNode()
+	setPreparedField(root, dnsProbeKey, probeName)
 	if len(data.DNSReferences) > 0 {
-		if hasSelfDNSReference(data.DNSReferences) {
-			root, err := decodeSingleYAMLMapping(out.Bytes())
-			if err != nil {
-				return "", err
-			}
-			// Stable for this final graph, and outside all user names. This is
-			// runtime-only policy; it never enters the saved subscription/desired.
-			digest := sha256.Sum256(out.Bytes())
-			probeName := "opensurge-ready-" + hex.EncodeToString(digest[:16]) + ".invalid"
-			if err := addDNSReadinessProbe(dnsValue(root, "dns"), probeName); err != nil {
-				return "", err
-			}
-			setPreparedField(root, dnsProbeKey, probeName)
-			setPreparedField(root, dnsBindingsKey, data.DNSReferences)
-			return encodeYAMLNode(root)
-		}
-		root := mappingNode()
 		setPreparedField(root, dnsBindingsKey, data.DNSReferences)
-		metadata, err := encodeYAMLNode(root)
-		if err != nil {
-			return "", err
-		}
-		out.WriteString("\n" + metadata)
 	}
+	if len(data.SystemDNSAdaptations) > 0 {
+		setPreparedField(root, systemDNSAdaptationsKey, data.SystemDNSAdaptations)
+	}
+	metadata, err := encodeYAMLNode(root)
+	if err != nil {
+		return "", err
+	}
+	out.WriteString("\n" + metadata)
 	return out.String(), nil
 }
 
@@ -181,6 +185,7 @@ type templateData struct {
 	IPv6DeviceUsers        string
 	DNSResolverFields      string
 	DNSReferences          []DNSReference
+	SystemDNSAdaptations   []SystemDNSAdaptation
 	PolicySections         string
 }
 
@@ -196,7 +201,6 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 	}
 	var imported *importedProfile
 	dnsResolverFields := defaultDNSResolverFieldsYAML
-	var dnsReferences []DNSReference
 	if cfg.Mihomo.ProfileMode == config.MihomoProfileModeImported {
 		if cfg.Mihomo.ProfileCustomDNSDigest != "" {
 			data, err := os.ReadFile(cfg.Mihomo.Profile)
@@ -227,17 +231,12 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 	if err := resolveDevicePolicy(&cfg, imported); err != nil {
 		return templateData{}, err
 	}
-	dnsResolverFields, err = coordinateDNSResolvers(cfg, dnsResolverFields)
-	if err != nil {
-		return templateData{}, err
-	}
+	var dnsSource *dnsSourceMetadata
 	if imported != nil {
-		dnsResolverFields, dnsReferences, err = bindDNSReferences(dnsResolverFields, imported.dnsSource)
-		if err != nil {
-			return templateData{}, err
-		}
+		dnsSource = imported.dnsSource
 	}
-	if err := validateCustomDNSForwardingLoops(cfg, dnsResolverFields); err != nil {
+	dnsResolverFields, dnsReferences, systemDNSAdaptations, err := resolveProfileDNS(cfg, dnsResolverFields, dnsSource)
+	if err != nil {
 		return templateData{}, err
 	}
 
@@ -276,6 +275,7 @@ func newTemplateData(cfg config.Config) (templateData, error) {
 		IPv6DeviceUsers:        renderIPv6DeviceUsers(cfg),
 		DNSResolverFields:      indentYAMLBlock(dnsResolverFields, "  "),
 		DNSReferences:          dnsReferences,
+		SystemDNSAdaptations:   systemDNSAdaptations,
 		PolicySections:         policySections,
 	}, nil
 }

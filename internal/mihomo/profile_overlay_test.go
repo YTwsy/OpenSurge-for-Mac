@@ -3,6 +3,8 @@ package mihomo
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestComposeProfileOverlayAppliesExplicitOperations(t *testing.T) {
@@ -219,5 +221,85 @@ func TestComposeProfileOverlayTailRulesRequireTerminalMatch(t *testing.T) {
 	_, err := ComposeProfileOverlay([]byte("rules:\n  - DOMAIN,source.example,DIRECT\n"), document)
 	if err == nil || !strings.Contains(err.Error(), "requires the imported profile to end with MATCH") {
 		t.Fatalf("ComposeProfileOverlay() error = %v", err)
+	}
+}
+
+func TestComposeProfileOverlayDNSReplaceAndRemove(t *testing.T) {
+	source := []byte(`dns:
+  nameserver:
+    - 1.1.1.1
+  direct-nameserver:
+    - system#PROXY
+  fallback:
+    - 9.9.9.9
+  nameserver-policy:
+    'geosite:private': [system]
+    'geosite:cn': [system]
+rules:
+  - MATCH,DIRECT
+`)
+	overlay := ProfileOverlayDocument{
+		SchemaVersion: ProfileOverlaySchemaVersion,
+		Enabled:       true,
+		DNS: ProfileOverlayDNSOps{
+			Remove: []string{"direct-nameserver", "fallback"},
+			Replace: map[string]any{
+				"nameserver-policy": map[string]any{
+					"+.corp.example": []any{"10.20.0.53"},
+				},
+			},
+		},
+	}
+	composed, err := ComposeProfileOverlay(source, overlay)
+	if err != nil {
+		t.Fatalf("ComposeProfileOverlay() error = %v", err)
+	}
+	for _, forbidden := range []string{"direct-nameserver", "fallback", "geosite:private", "geosite:cn", "system#PROXY"} {
+		if strings.Contains(composed.ProfileYAML, forbidden) {
+			t.Fatalf("overlay remove/replace left %q:\n%s", forbidden, composed.ProfileYAML)
+		}
+	}
+	if !strings.Contains(composed.ProfileYAML, "+.corp.example") || !strings.Contains(composed.ProfileYAML, "10.20.0.53") {
+		t.Fatalf("missing replaced nameserver-policy:\n%s", composed.ProfileYAML)
+	}
+
+	for _, body := range []string{
+		"schema-version: 1\nenabled: true\ndns:\n  remove: [nameserver]\n",
+		"schema-version: 1\nenabled: true\ndns:\n  remove: [listen]\n",
+		"schema-version: 1\nenabled: true\ndns:\n  remove: [fallback]\n  merge:\n    fallback: [1.1.1.1]\n",
+		"schema-version: 1\nenabled: true\ndns:\n  replace:\n    nameserver-policy: {}\n  merge:\n    nameserver-policy: {}\n",
+	} {
+		if _, err := ParseProfileOverlay([]byte(body)); err == nil {
+			t.Fatalf("accepted invalid overlay:\n%s", body)
+		}
+	}
+}
+
+func TestOverlayDNSReplaceAndRemoveKeepAnchoredResolvers(t *testing.T) {
+	source := []byte("dns:\n  direct-nameserver: &shared [1.1.1.1]\n  nameserver: *shared\n  nameserver-policy: {'+.corp.example': *shared}\nrules: ['MATCH,DIRECT']\n")
+	for _, ops := range []ProfileOverlayDNSOps{
+		{Remove: []string{"direct-nameserver"}},
+		{Replace: map[string]any{"direct-nameserver": []any{"9.9.9.9"}}},
+	} {
+		doc := DefaultProfileOverlayDocument()
+		doc.Enabled, doc.DNS = true, ops
+		composed, err := ComposeProfileOverlay(source, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := decodeSingleYAMLMapping([]byte(composed.ProfileYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dns := dnsValue(root, "dns")
+		for _, node := range []*yaml.Node{dnsValue(dns, "nameserver"), dnsValue(dnsValue(dns, "nameserver-policy"), "+.corp.example")} {
+			if node == nil || len(node.Content) != 1 || node.Content[0].Value != "1.1.1.1" {
+				t.Fatal(composed.ProfileYAML)
+			}
+		}
+		direct := dnsValue(dns, "direct-nameserver")
+		if len(ops.Remove) > 0 && direct != nil || len(ops.Replace) > 0 && (direct == nil || direct.Content[0].Value != "9.9.9.9") {
+			t.Fatal(composed.ProfileYAML)
+		}
 	}
 }

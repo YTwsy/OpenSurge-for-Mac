@@ -41,6 +41,12 @@ OMG_PREPARED_MIHOMO_BINARY="$PWD/runtime/release-tools/bin/mihomo" \
   go test ./internal/mihomo ./internal/controlapi -count=1
 ```
 
+`TestSystemDNSApplyStoppedRealCore` 走停机来源应用事务和模拟原 DNS 快照后的正式配置校验，
+覆盖节点 DNS 依赖与订阅刷新后的完全替代。`TestSystemDNSRealCore` 对停机、捕获到可用地址、
+捕获地址被过滤三种状态校验正式配置并启动隔离准备态核心。独立解析器用 loopback DNS
+查询记录和后续 CONNECT 尝试核实身份，不修改 Mac DNS。请使用当前 `scripts/build-opensurge-mihomo.sh`
+校验的核心，避免复用其他版本的同名文件。
+
 其中 `TestDNSReferencesRealCore` 默认只运行准备态矩阵：IPv4/IPv6 引用形式、UDP/TCP、
 节点解析 policy、全局附加配置开关，使用全新临时缓存与受控上游/节点/Provider，并核对 hosts 别名、
 真实地址过滤、普通 Fake-IP 和停止后监听释放。`TestPreparedDNSBindRaceRealCore` 验证
@@ -99,6 +105,12 @@ OMG_SHORTCUT_DNSMASQ_BINARY=/absolute/path/to/dnsmasq \
 `make lab-test-tun`，核对 operation 结果与清理。不能以浏览器页面成功代替数据面证据。
 
 ## 策略控制面门槛
+
+`TestPreparedProviderIdentityRealCore` 使用上述 `OMG_PREPARED_MIHOMO_BINARY`，
+需要包含组成员来源补丁的核心（从 `1.19.35-opensurge.2` 开始）。
+在无接管的准备态中，用两个来源不同、名称相同且包含空格、斜杠和百分号的节点，
+验证组内顺序、选中来源、一次成功与一次失败，以及刷新后各自的历史记录。
+测试请求仅使用本地回环服务。GUI 安装包构建会用实际入包核心运行此检查。
 
 `make policy-control-test` 启动真实 Mihomo 与 CLI，不开启 DHCP、PF、TUN，也不需 sudo。
 用于策略/Provider API、选择缓存、本机模式协调与出口名称失效处理。通过要求真实核心的

@@ -268,6 +268,7 @@ describe('OpenSurge app shell', () => {
     scrollIntoView.mockReset()
     scrollTo.mockReset()
     vi.mocked(api.overview).mockResolvedValue(overview)
+    vi.mocked(api.gatewayPlan).mockResolvedValue(gatewayPlanForTest())
     vi.mocked(api.config).mockResolvedValue(configFor('same_wifi_dhcp'))
     vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [] })
     vi.mocked(api.profileOverlay).mockResolvedValue(overlayForApp())
@@ -857,6 +858,44 @@ describe('OpenSurge app shell', () => {
     expect(within(checks).getByText('Verify the router settings')).toBeTruthy()
   })
 
+  it.each(['same_wifi_dhcp', 'same_lan'] as const)('blocks %s takeover and links to custom DNS without locking recovery', async mode => {
+    const status = overviewFor(mode, 'stopped')
+    if (mode === 'same_wifi_dhcp') status.recovery = { stage: 'mac_static', required: true }
+    vi.mocked(api.overview).mockResolvedValue(status)
+    vi.mocked(api.config).mockResolvedValue(configFor(mode))
+    vi.mocked(api.gatewayPlan).mockResolvedValueOnce({ ...gatewayPlanForTest(), topology: mode, dns_conflict: true, blockers: ['dns.nameserver[0]'] })
+    window.history.replaceState({}, '', '/network')
+    render(<App />)
+    const fix = await screen.findByRole('button', { name: '解决 DNS 冲突' })
+    expect(document.querySelector('#gateway-control')?.hasAttribute('disabled')).toBe(true)
+    if (mode === 'same_wifi_dhcp') {
+      expect(screen.queryByText('关闭路由器 DHCP')).toBeNull()
+      expect(screen.getByRole('button', { name: '放弃 DHCP 接管' }).hasAttribute('disabled')).toBe(false)
+    }
+    await userEvent.click(fix)
+    expect(window.location.pathname + window.location.hash).toBe('/sources#custom-dns')
+    await userEvent.click(await screen.findByRole('button', { name: '返回网络设置重新检查' }))
+    await waitFor(() => expect(api.gatewayPlan).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(document.querySelector('#gateway-control')?.hasAttribute('disabled')).toBe(false))
+    expect(api.gateway).not.toHaveBeenCalled()
+    expect(api.applyStatic).not.toHaveBeenCalled()
+  })
+
+  it('shows bound Mac DNS and limits the DHCP snapshot suggestion to IPv4', async () => {
+    vi.mocked(api.overview).mockResolvedValue(overviewFor('same_wifi_dhcp', 'stopped'))
+    vi.mocked(api.config).mockResolvedValue(configFor('same_wifi_dhcp'))
+    const plan = gatewayPlanForTest()
+    plan.snapshot.dns = ['2606:4700:4700::1111', '192.168.1.9']
+    plan.system_dns_adaptations = [{ field: 'dns.nameserver[0]', original: 'system', action: 'bound_captured', effective: '192.168.1.9' }]
+    vi.mocked(api.gatewayPlan).mockResolvedValueOnce(plan)
+    window.history.replaceState({}, '', '/network')
+    render(<App />)
+    expect(await screen.findByText(/主 DNS 沿用接管前的 Mac DNS 192.168.1.9/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存网络快照与离线恢复卡' }).hasAttribute('disabled')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: '使用当前网络快照中的路由器与 DNS' }))
+    expect((screen.getByLabelText('直连主路由 DNS') as HTMLInputElement).value).toBe('192.168.1.9')
+  })
+
   it('offers DHCP takeover abandonment after the Mac becomes static', async () => {
     window.history.replaceState({}, '', '/network')
     vi.mocked(api.overview).mockResolvedValue({
@@ -901,7 +940,7 @@ describe('OpenSurge app shell', () => {
       dhcp_range_start: '192.168.1.100',
       dhcp_range_end: '192.168.1.189',
       bypass_gateway: '192.168.1.1',
-      bypass_dns: ['192.168.1.1'],
+      bypass_dns: ['192.168.1.1', '2606:4700:4700::1111'],
       warnings: [], blockers: [],
     })
     render(<App />)
@@ -2144,6 +2183,52 @@ describe('OpenSurge app shell', () => {
     expect(document.activeElement).toBe(document.querySelector('#custom-dns summary'))
     expect(api.applySource).not.toHaveBeenCalled()
     expect(api.gateway).not.toHaveBeenCalled()
+  })
+
+  it('keeps the conflicting subscription as a preview target without applying another source', async () => {
+    const target = { ...sourceForDNS(), id: 'other', name: 'Other', digest: 'other-digest', applied: false, desired: false, overlay_compatible: false, overlay_validation: 'local_system_dns cannot use system' }
+    const active = { ...sourceForDNS(), system_dns_adaptations: [{ field: 'dns.fallback[0]', action: 'removed_fallback' as const, original: 'system' }] }
+    vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [active, target] })
+    vi.mocked(api.customDNS).mockResolvedValue(dnsForApp({ desired: false }))
+    vi.mocked(api.previewCustomDNS).mockResolvedValue({
+      changes: [], managed_changes: [], warnings: [], blockers: [], dns_references: [],
+      final_yaml: 'nameserver: [9.9.9.9]', base_yaml: '', overlay_yaml: '', custom_yaml: '', mac_ready: true, downstream_ready: true,
+    })
+    window.history.replaceState({}, '', '/sources')
+    render(<App />)
+    await screen.findByText('DNS 配置冲突')
+    expect(screen.queryByText('附加配置冲突')).toBeNull()
+    await userEvent.click(screen.getByText('查看 DNS 冲突详情'))
+    expect(screen.getByText(target.overlay_validation)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '前往自定义 DNS 处理' }))
+    expect(screen.getByText(/已移除仅含系统解析器的 fallback/)).toBeTruthy()
+    expect(screen.getByText('正在预览「Other」的 DNS')).toBeTruthy()
+    expect(screen.queryByText('校验并保存到下次启动')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '完全替代订阅 DNS' }))
+    expect(screen.getByRole('note').textContent).toContain('对所有订阅生效')
+    expect(screen.getByText(/省略 dns.nameserver 时将使用 1.1.1.1 和 8.8.8.8/)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '预览' }))
+    await screen.findByText('最终 DNS 配置 · Other')
+    expect(api.previewCustomDNS).toHaveBeenCalledWith(expect.objectContaining({ mode: 'replace' }), { id: target.id, name: target.name, digest: target.digest })
+    await userEvent.click(screen.getByRole('button', { name: '返回来源列表' }))
+    expect(document.activeElement?.id).toBe('source-other')
+    expect(screen.queryByText('最终 DNS 配置 · Other')).toBeNull()
+    expect(api.applySource).not.toHaveBeenCalled()
+    expect(api.saveCustomDNS).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('shows replacement default upstreams before applying only if omitted=%s', async omitted => {
+    vi.mocked(api.sources).mockResolvedValue({ revision: 'config-revision', sources: [{ ...sourceForDNS(), applied: false }] })
+    vi.mocked(api.customDNS).mockResolvedValue(dnsForApp({
+      desired: false, uses_default_upstreams: omitted,
+      document: { schema_version: 1, enabled: true, mode: 'replace', yaml: omitted ? 'dns: {}' : 'dns: {nameserver: [9.9.9.9]}' },
+    }))
+    window.history.replaceState({}, '', '/sources#custom-dns')
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '校验并保存到下次启动' }))
+    const warning = within(screen.getByRole('dialog')).queryByText(/未指定 dns.nameserver，将使用 1.1.1.1 和 8.8.8.8/)
+    expect(Boolean(warning)).toBe(omitted)
+    expect(api.applySource).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('reapplies an active source for pending DNS enabled=%s and refreshes both states', async enabled => {

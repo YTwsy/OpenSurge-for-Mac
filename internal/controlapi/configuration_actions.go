@@ -43,7 +43,7 @@ func defaultLockedProfileApplyDeps() profileApplyDeps {
 				return err
 			}
 			defer os.RemoveAll(temp)
-			validation := cfg
+			validation := gateway.WithDNSPreview(context.Background(), cfg)
 			validation.Runtime.Dir = temp
 			validation.Mihomo.Config = filepath.Join(temp, "mihomo.yaml")
 			return mihomo.New(validation, runtime.NewPaths(validation)).ValidateConfig()
@@ -543,7 +543,7 @@ func applyDevicePolicy(ctx context.Context, configPath, revision string, payload
 	if err := os.WriteFile(validationPolicy, append(formatted, '\n'), 0o640); err != nil {
 		return "", err
 	}
-	validation := cfg
+	validation := gateway.WithDNSPreview(ctx, cfg)
 	validation.DevicePolicy.File = validationPolicy
 	validation.DevicePolicy.Bundle = &bundle
 	if err := config.PrepareDevicePolicy(&validation); err != nil {

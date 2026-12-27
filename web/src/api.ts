@@ -111,11 +111,27 @@ export const api = {
   skipClientValidation: () => request('/api/v1/recovery/client-validation-skip', { method: 'POST', body: JSON.stringify({ skip_confirmed: true }) }),
   sources: () => request<{ revision: string; sources: Source[] }>('/api/v1/sources'),
   importURL: (name: string, url: string) => request<Source>('/api/v1/sources', { method: 'POST', body: JSON.stringify({ name, kind: 'mihomo_profile', url }) }),
-  importFile: (file: File) => {
+  importFile: async (file: File) => {
+    if (file.size > 10 * 1024 * 1024) throw new Error(t('文件不能超过 10 MiB。'))
     const data = new FormData()
-    data.set('file', file)
     data.set('name', file.name)
     data.set('kind', 'mihomo_profile')
+    if (isDesktop()) {
+      // Detach the disk-backed File before WebKit serializes the form. The
+      // Wails scheme must receive bytes and the matching multipart boundary.
+      const bytes = await file.arrayBuffer()
+      if (bytes.byteLength !== file.size) throw new Error(t('文件读取不完整，请重新选择 YAML 文件。'))
+      data.set('file', new Blob([bytes], { type: file.type }), file.name)
+      const encoded = new Response(data)
+      const body = await encoded.arrayBuffer()
+      // Retain the serializer until WebKit has finished reading its Blob.
+      const contentType = encoded.headers.get('Content-Type')
+      if (!contentType || !/^multipart\/form-data;\s*boundary=(?:"[^"]+"|[^\s;"]+)$/i.test(contentType) || body.byteLength <= file.size) {
+        throw new Error(t('无法生成完整的上传请求，请重新选择 YAML 文件。'))
+      }
+      return request<Source>('/api/v1/sources', { method: 'POST', headers: { 'Content-Type': contentType }, body })
+    }
+    data.set('file', file)
     return request<Source>('/api/v1/sources', { method: 'POST', body: data })
   },
   refreshSource: (id: string) => request<Source>(`/api/v1/sources/${id}/refresh`, { method: 'POST' }),
@@ -131,11 +147,28 @@ export const api = {
   customDNS: () => request<CustomDNSDraft>('/api/v1/custom-dns'),
   saveCustomDNS: (document: CustomDNSDocument, revision: string) => request<CustomDNSDraft>('/api/v1/custom-dns', { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify(document) }),
   importCustomDNS: (document: CustomDNSDocument, format: 'hosts' | 'yaml', content: string) => request<CustomDNSImport>('/api/v1/custom-dns/import', { method: 'POST', body: JSON.stringify({ document, format, content }) }),
-  previewCustomDNS: (document: CustomDNSDocument) => request<CustomDNSPreview>('/api/v1/custom-dns/preview', { method: 'POST', body: JSON.stringify(document) }),
+  previewCustomDNS: (document: CustomDNSDocument, source?: Pick<Source, 'id' | 'digest'>) => {
+    const query = source ? '?' + new URLSearchParams({ source_id: source.id, source_digest: source.digest }) : ''
+    return request<CustomDNSPreview>('/api/v1/custom-dns/preview' + query, { method: 'POST', body: JSON.stringify(document) })
+  },
 	profileOverlay: () => request<ProfileOverlay>('/api/v1/profile-overlay'),
 	saveProfileOverlayDocument: (document: ProfileOverlayDocument, revision: string) => request<ProfileOverlay>('/api/v1/profile-overlay', { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify({ document }) }),
 	saveProfileOverlayYAML: (yaml: string, revision: string) => request<ProfileOverlay>('/api/v1/profile-overlay', { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify({ yaml }) }),
-	sourcePreview: (id: string) => request<ProfileOverlayPreview>(`/api/v1/sources/${encodeURIComponent(id)}/preview`),
+	sourcePreview: async (id: string): Promise<ProfileOverlayPreview> => {
+		const response = await fetch(`/api/v1/sources/${encodeURIComponent(id)}/preview`, {
+			credentials: 'same-origin',
+			headers: { ...desktopHeaders(), 'Content-Type': 'application/json' },
+		})
+		if (response.ok) return response.json() as Promise<ProfileOverlayPreview>
+		if (response.status === 401) window.dispatchEvent(new Event(authenticationRequiredEvent))
+		let payload: APIError & { preview?: ProfileOverlayPreview } = {}
+		try { payload = await response.json() as APIError & { preview?: ProfileOverlayPreview } } catch { /* response was not JSON */ }
+		if (response.status === 422 && payload.preview) return payload.preview
+		const message = payload.error?.code === 'desktop_service_unavailable'
+			? t('正在重新连接后台服务，当前页面已保留。连接恢复后，请重新执行未完成的操作。')
+			: payload.error?.message ?? response.statusText
+		throw new RequestError(response.status, payload.error?.code ?? 'request_failed', message)
+	},
   devices: () => request<DevicesResponse>('/api/v1/devices'),
   deviceTraffic: () => request<DeviceTraffic>('/api/v1/device-traffic'),
   connections: (signal?: AbortSignal) => request<ConnectionObservation>('/api/v1/connections', { signal }),

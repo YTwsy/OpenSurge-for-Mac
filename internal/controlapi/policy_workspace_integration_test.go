@@ -585,3 +585,93 @@ func workspaceProxyProbeable(workspace PolicyWorkspaceResponse, name string) boo
 	}
 	return false
 }
+
+// Exercise the stopped source transaction with the actual engine validator.
+// Only the privilege and stopped-state checks are supplied by the fixture.
+func TestSystemDNSApplyStoppedRealCore(t *testing.T) {
+	binary := os.Getenv("OMG_PREPARED_MIHOMO_BINARY")
+	if binary == "" {
+		t.Skip("set OMG_PREPARED_MIHOMO_BINARY to validate stopped source application")
+	}
+	binary, err := filepath.Abs(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := writeProfileApplyTestConfig(t)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mihomo.Binary = binary
+	cfg.Transparent.Mode = config.TransparentModeTUN
+	if err := os.MkdirAll(cfg.Runtime.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(path, []byte(config.Render(cfg)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deps := defaultLockedProfileApplyDeps()
+	validate := deps.validate
+	deps.validate = func(candidate config.Config) error {
+		return validate(testDNSPreviewConfig(t.Context(), candidate))
+	}
+	deps.geteuid = func() int { return 0 }
+	deps.stateExists = func(config.Config) (bool, error) { return false, nil }
+	for _, tc := range []struct {
+		name, fields string
+		replace      bool
+	}{
+		{"sole-system", "nameserver: [system]", false},
+		{"sole-dhcp-system", "nameserver: [dhcp://system]", false},
+		{"respect-rules", "nameserver: [1.1.1.1], respect-rules: true, proxy-server-nameserver: [system]", false},
+		{"node-policy", "nameserver: [1.1.1.1], proxy-server-nameserver-policy: {'+.example': [9.9.9.9]}, proxy-server-nameserver: [dhcp://system]", false},
+		{"replace-only-system", "nameserver: [system]", true},
+		{"replace-after-refresh", "nameserver: [system], direct-nameserver: [system#PROXY]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte("hosts: {test.example: 192.0.2.123}\ndns: {" + tc.fields + "}\nrules: ['MATCH,DIRECT']\n")
+			doc := mihomo.DefaultCustomDNSDocument()
+			if tc.replace {
+				doc.Enabled = true
+				doc.Mode = "replace"
+				doc.YAML = "dns: {nameserver: [9.9.9.9]}\n"
+			}
+			composition, err := mihomo.ComposeCustomDNS(raw, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := []byte(composition.ProfileYAML)
+			r, err := applyProfile(t.Context(), path, fileDigest(path), payload, fileDigestBytes(raw), "", deps)
+			if err != nil || r.Reloaded || r.Revision == "" {
+				t.Fatalf("stopped application: %+v %v", r, err)
+			}
+			saved, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fileDigest(saved.Mihomo.Profile) != fileDigestBytes(payload) {
+				t.Fatal("temporary bootstrap leaked into the saved source")
+			}
+			saved.LocalSystemDNS.SnapshotCaptured = true
+			saved.LocalSystemDNS.Resolvers = []string{"192.0.2.53"}
+			if err := mihomo.New(saved, runtime.NewPaths(saved)).ValidateConfig(); err != nil {
+				t.Fatal(err)
+			}
+			final, err := os.ReadFile(saved.Mihomo.Config)
+			if err != nil || !strings.Contains(string(final), "test.example") {
+				t.Fatal("hosts lost", err)
+			}
+			adapted, err := mihomo.SystemDNSAdaptations(string(final))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.replace {
+				if len(adapted) > 0 || !strings.Contains(string(final), "9.9.9.9") {
+					t.Fatal(string(final))
+				}
+			} else if len(adapted) != 1 || adapted[0].Action != "bound_captured" || adapted[0].Effective != "192.0.2.53" {
+				t.Fatal(adapted)
+			}
+		})
+	}
+}

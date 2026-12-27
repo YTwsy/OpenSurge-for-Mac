@@ -397,6 +397,29 @@ describe('DevicesPage', () => {
     expect(within(reloadBar).getByRole('button', { name: '应用并重载网关' })).toBeTruthy()
   })
 
+  it('tests both providers from the outlet picker and sends the unmodified name for selection', async () => {
+    const name = ' HK / % '
+    const routing = localRouting('global', name)
+    routing.global_group = { ...routing.global_group!, options: [name, name], option_probe_ids: ['a', 'b'], selected_probe_id: 'a' }
+    vi.mocked(api.localRouting).mockResolvedValue(routing)
+    vi.mocked(api.proxyHealth).mockResolvedValue({ schema_version: 1, test_url: 'https://example.org/', proxies: [
+      { name, probe_id: 'a', provider: 'Home', type: 'Http', udp: false, status: 'reachable', delay_ms: 22, probeable: true },
+      { name, probe_id: 'b', provider: 'Work', type: 'Http', udp: false, status: 'timeout', probeable: true },
+    ] })
+    renderPage()
+    const summary = await screen.findByRole('button', { name: /本机全局策略组 当前策略 HK/ })
+    expect(await within(summary).findByText('22 ms')).toBeTruthy()
+    await userEvent.click(summary)
+    const panel = within(screen.getByRole('region', { name: '选择出口：本机全局出口' }))
+    const other = panel.getByRole('button', { name: /Work/ })
+    expect(other).toHaveProperty('disabled', true)
+    expect(within(other).getByText('超时')).toBeTruthy()
+    await userEvent.click(panel.getByRole('button', { name: '检测候选' }))
+    expect(api.testProxyHealth).toHaveBeenCalledWith(['a', 'b'])
+    await userEvent.click(panel.getByRole('button', { name: /Home/ }))
+    expect(api.setLocalRouting).toHaveBeenCalledWith('global', name)
+  })
+
   it('shows the local global outlet only for fixed routing and keeps the policy-page shortcut', async () => {
     const { onNavigate, onSuggestConnectionRefresh } = renderPage()
     await screen.findByRole('group', { name: '这台 Mac 的出口方式' })

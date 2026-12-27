@@ -234,6 +234,30 @@ describe('ProfileOverlayPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: /专家 Overlay YAML/ }))
     expect(screen.getByLabelText('附加配置 YAML')).toBeTruthy()
   })
+
+  it('displays blockers, pre-render YAML tabs, and system DNS adaptations in preview', async () => {
+    vi.mocked(api.sourcePreview).mockResolvedValue({
+      ...preview,
+      final_mihomo_yaml: '',
+      blockers: ['local_system_dns cannot use a mihomo system resolver as the only primary nameserver (dns.nameserver[0]="system")'],
+      system_dns_adaptations: [{ field: 'dns.direct-nameserver[0]', original: 'system', action: 'deferred_to_start' }],
+    })
+    render(<ProfileOverlayPanel onNotify={onNotify} overlay={overlay} sources={[source]} onSaved={vi.fn()} />)
+
+    await userEvent.click(screen.getByRole('heading', { name: '高级：全局附加配置' }))
+    await selectOption(screen.getByLabelText('选择要预览的来源'), 'home')
+    await userEvent.click(screen.getByRole('button', { name: '查看组合结果' }))
+
+    const dialog = await screen.findByRole('dialog', { name: '最终配置预览' })
+    await userEvent.click(within(dialog).getByText('配置检查'))
+    expect(within(dialog).getByText(/dns\.nameserver\[0\]="system"/)).toBeTruthy()
+    await userEvent.click(within(dialog).getByText('Mac 系统 DNS 自动适配'))
+    expect(within(dialog).getByText('dns.direct-nameserver[0]')).toBeTruthy()
+    await userEvent.click(within(dialog).getByRole('button', { name: '最终 mihomo' }))
+    expect(within(dialog).getByText(/未能生成/)).toBeTruthy()
+    await userEvent.click(within(dialog).getByRole('button', { name: '原始来源' }))
+    expect(within(dialog).getByText(/rules:\s+- MATCH,DIRECT/)).toBeTruthy()
+  })
 })
 
 function documentQuery(selector: string) {

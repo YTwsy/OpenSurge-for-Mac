@@ -3,6 +3,7 @@ package mihomo
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,10 +41,13 @@ type runtimeConfigResponse struct {
 }
 
 type ProxyGroup struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Selected string   `json:"selected"`
-	Options  []string `json:"options"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	Selected        string   `json:"selected"`
+	Options         []string `json:"options"`
+	SelectedProbeID string   `json:"selected_probe_id,omitempty"`
+	// Parallel to Options. Empty entries use the original top-level name.
+	OptionProbeIDs []string `json:"option_probe_ids,omitempty"`
 }
 
 const (
@@ -60,20 +64,34 @@ type ProxyHealthSnapshot struct {
 }
 
 type ProxyHealth struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name,omitempty"`
-	Type        string `json:"type"`
-	Role        string `json:"role,omitempty"`
-	Selected    string `json:"selected,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-	UDP         bool   `json:"udp"`
-	Status      string `json:"status"`
-	DelayMS     int    `json:"delay_ms,omitempty"`
-	TestedAt    string `json:"tested_at,omitempty"`
-	Probeable   bool   `json:"probeable"`
+	ProbeID         string `json:"probe_id,omitempty"`
+	SelectedProbeID string `json:"selected_probe_id,omitempty"`
+	Name            string `json:"name"`
+	DisplayName     string `json:"display_name,omitempty"`
+	Type            string `json:"type"`
+	Role            string `json:"role,omitempty"`
+	Selected        string `json:"selected,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	UDP             bool   `json:"udp"`
+	Status          string `json:"status"`
+	DelayMS         int    `json:"delay_ms,omitempty"`
+	TestedAt        string `json:"tested_at,omitempty"`
+	Probeable       bool   `json:"probeable"`
+
+	// Only the controller snapshot determines the probe route. A top-level
+	// proxy may also carry provider metadata.
+	providerOnly bool
+}
+
+func (p ProxyHealth) ProbeKey() string {
+	if p.ProbeID != "" {
+		return p.ProbeID
+	}
+	return p.Name
 }
 
 type ProxyDelayResult struct {
+	ProbeID  string `json:"probe_id,omitempty"`
 	Name     string `json:"name"`
 	Status   string `json:"status"`
 	DelayMS  int    `json:"delay_ms,omitempty"`
@@ -131,14 +149,16 @@ type RuleProvider struct {
 }
 
 type proxyRecord struct {
-	Name     string               `json:"name"`
-	Type     string               `json:"type"`
-	Now      string               `json:"now"`
-	All      []string             `json:"all"`
-	Provider string               `json:"provider"`
-	UDP      bool                 `json:"udp"`
-	Alive    *bool                `json:"alive"`
-	History  []proxyHistoryRecord `json:"history"`
+	NowProvider  string               `json:"nowProvider"`
+	AllProviders []string             `json:"allProviders"`
+	Name         string               `json:"name"`
+	Type         string               `json:"type"`
+	Now          string               `json:"now"`
+	All          []string             `json:"all"`
+	Provider     string               `json:"provider"`
+	UDP          bool                 `json:"udp"`
+	Alive        *bool                `json:"alive"`
+	History      []proxyHistoryRecord `json:"history"`
 }
 
 type proxyHistoryRecord struct {
@@ -161,19 +181,13 @@ type proxyProvidersResponse struct {
 }
 
 type proxyProviderRecord struct {
-	Name           string                `json:"name"`
-	Type           string                `json:"type"`
-	VehicleType    string                `json:"vehicleType"`
-	UpdatedAt      string                `json:"updatedAt"`
-	TestURL        string                `json:"testUrl"`
-	ExpectedStatus string                `json:"expectedStatus"`
-	Proxies        []providerProxyRecord `json:"proxies"`
-}
-
-type providerProxyRecord struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Alive bool   `json:"alive"`
+	Name           string        `json:"name"`
+	Type           string        `json:"type"`
+	VehicleType    string        `json:"vehicleType"`
+	UpdatedAt      string        `json:"updatedAt"`
+	TestURL        string        `json:"testUrl"`
+	ExpectedStatus string        `json:"expectedStatus"`
+	Proxies        []proxyRecord `json:"proxies"`
 }
 
 type ruleProvidersResponse struct {
@@ -222,6 +236,10 @@ func FetchProxyHealth(ctx context.Context, cfg config.Config) (ProxyHealthSnapsh
 }
 
 func MeasureProxyDelay(ctx context.Context, cfg config.Config, proxyName, testURL string, timeout time.Duration) ProxyDelayResult {
+	return MeasureProxyHealthDelay(ctx, cfg, ProxyHealth{Name: proxyName}, testURL, timeout)
+}
+
+func MeasureProxyHealthDelay(ctx context.Context, cfg config.Config, proxy ProxyHealth, testURL string, timeout time.Duration) ProxyDelayResult {
 	if strings.TrimSpace(testURL) == "" {
 		testURL = DefaultProxyDelayTestURL
 	}
@@ -229,7 +247,7 @@ func MeasureProxyDelay(ctx context.Context, cfg config.Config, proxyName, testUR
 		timeout = 5 * time.Second
 	}
 	client := &http.Client{Timeout: timeout + time.Second}
-	return measureProxyDelayWithClient(ctx, cfg, client, proxyName, testURL, timeout)
+	return measureProxyDelayWithClient(ctx, cfg, client, proxy, testURL, timeout)
 }
 
 // WarmTailscale deliberately sends one best-effort request through the managed
@@ -240,8 +258,7 @@ func MeasureProxyDelay(ctx context.Context, cfg config.Config, proxyName, testUR
 func WarmTailscale(ctx context.Context, cfg config.Config) ProxyDelayResult {
 	testURL := tailscaleWarmupURL(cfg)
 	timeout := tailscaleWarmupTimeout(cfg)
-	client := &http.Client{Timeout: timeout + time.Second}
-	return measureProxyDelayWithClient(ctx, cfg, client, config.TailscaleProxyName, testURL, timeout)
+	return MeasureProxyDelay(ctx, cfg, config.TailscaleProxyName, testURL, timeout)
 }
 
 func tailscaleWarmupURL(cfg config.Config) string {
@@ -361,16 +378,53 @@ func fetchProxyGroupsWithClient(ctx context.Context, cfg config.Config, client *
 			proxy.Name = name
 		}
 		groups = append(groups, ProxyGroup{
-			Name:     proxy.Name,
-			Type:     proxy.Type,
-			Selected: proxy.Now,
-			Options:  proxy.All,
+			Name:            proxy.Name,
+			Type:            proxy.Type,
+			Selected:        proxy.Now,
+			Options:         proxy.All,
+			OptionProbeIDs:  proxy.optionProbeIDs(),
+			SelectedProbeID: providerMember{proxy.NowProvider, proxy.Now}.probeID(),
 		})
 	}
 	sort.Slice(groups, func(i, j int) bool {
 		return groups[i].Name < groups[j].Name
 	})
 	return groups, nil
+}
+
+// A provider refresh may reorder members. Identify a probe by the exact
+// provider and name, never by the position or a client-supplied route.
+type providerMember struct {
+	provider, name string
+}
+
+func (m providerMember) probeID() string {
+	if m.provider == "" {
+		return ""
+	}
+	encoded, _ := json.Marshal([2]string{m.provider, m.name})
+	return fmt.Sprintf("provider:%x", sha256.Sum256(encoded))
+}
+
+func (p proxyRecord) member(i int) providerMember {
+	m := providerMember{name: p.All[i]}
+	if len(p.AllProviders) == len(p.All) {
+		m.provider = p.AllProviders[i]
+	}
+	return m
+}
+
+func (p proxyRecord) optionProbeIDs() []string {
+	var ids []string
+	for i := range p.All {
+		if id := p.member(i).probeID(); id != "" {
+			if ids == nil {
+				ids = make([]string, len(p.All))
+			}
+			ids[i] = id
+		}
+	}
+	return ids
 }
 
 func fetchProxyHealthWithClient(ctx context.Context, cfg config.Config, client *http.Client) (ProxyHealthSnapshot, error) {
@@ -380,57 +434,126 @@ func fetchProxyHealthWithClient(ctx context.Context, cfg config.Config, client *
 	}
 
 	proxies := make([]ProxyHealth, 0, len(body.Proxies))
+	wanted := make(map[providerMember]bool)
 	for name, proxy := range body.Proxies {
 		if proxy.Name == "" {
 			proxy.Name = name
 		}
-		health := ProxyHealth{
-			Name:      proxy.Name,
-			Type:      proxy.Type,
-			Selected:  proxy.Now,
-			Provider:  proxy.Provider,
-			UDP:       proxy.UDP,
-			Status:    "untested",
-			Probeable: proxyIsProbeable(proxy.Type),
-		}
-		if health.Name == config.TailscaleProxyName && cfg.Tailscale.Enabled {
-			health.DisplayName = cfg.Tailscale.DisplayName
-			health.Type = "Tailscale"
-			health.Role = "tailnet"
-			if cfg.Tailscale.ExitNode != "" {
-				health.Role = "exit_node"
-			} else {
-				health.Probeable = false
-				health.Status = "available_on_demand"
+		proxies = append(proxies, proxyHealthFromRecord(cfg, proxy, false))
+		for i, option := range proxy.All {
+			member := proxy.member(i)
+			_, topLevel := body.Proxies[option]
+			// Only legacy controllers omit allProviders entirely. An empty
+			// origin or a malformed array cannot identify a subscription.
+			if option != "" && !IsLocalRoutingGroup(option) && (member.provider != "" || (proxy.AllProviders == nil && !topLevel)) {
+				wanted[member] = true
 			}
 		}
-		if health.Name == config.TailscaleExitGroupName && cfg.Tailscale.Enabled && cfg.Tailscale.ExitNode != "" {
-			health.DisplayName = cfg.Tailscale.DisplayName + " · Exit Node"
-			health.Role = "exit_node"
-		}
-		if !health.Probeable && health.Role != "tailnet" {
-			health.Status = "not_applicable"
-		}
-		if health.Probeable && len(proxy.History) > 0 {
-			latest := proxy.History[len(proxy.History)-1]
-			health.DelayMS = latest.Delay
-			health.TestedAt = latest.Time
-			if latest.Delay > 0 {
-				health.Status = "reachable"
-			} else if health.Probeable {
-				health.Status = "unreachable"
-			}
-		} else if health.Probeable && proxy.Alive != nil {
-			if *proxy.Alive {
-				health.Status = "reachable"
-			} else if health.Probeable {
-				health.Status = "unreachable"
-			}
-		}
-		proxies = append(proxies, health)
 	}
-	sort.Slice(proxies, func(i, j int) bool { return proxies[i].Name < proxies[j].Name })
+	// /proxies lists group members, but omits provider-only leaves. A
+	// provider outage should not hide ordinary nodes or block selection.
+	if len(wanted) > 0 {
+		providers, err := fetchProxyProviderRecords(ctx, cfg, client)
+		if ctx.Err() != nil {
+			return ProxyHealthSnapshot{}, ctx.Err()
+		}
+		if err == nil {
+			for member, proxy := range resolveProviderMembers(wanted, providers) {
+				health := proxyHealthFromRecord(cfg, proxy, true)
+				health.ProbeID = member.probeID()
+				proxies = append(proxies, health)
+			}
+		}
+	}
+	sort.Slice(proxies, func(i, j int) bool {
+		if proxies[i].Name == proxies[j].Name {
+			return proxies[i].ProbeID < proxies[j].ProbeID
+		}
+		return proxies[i].Name < proxies[j].Name
+	})
 	return ProxyHealthSnapshot{TestURL: DefaultProxyDelayTestURL, Proxies: proxies}, nil
+}
+
+func resolveProviderMembers(wanted map[providerMember]bool, providers map[string]proxyProviderRecord) map[providerMember]proxyRecord {
+	resolved := make(map[providerMember]proxyRecord, len(wanted))
+	// Mixed snapshots must not infer a second, unscoped route for a
+	// known provider member, even if another provider lists the same name.
+	for member := range wanted {
+		if member.provider != "" {
+			delete(wanted, providerMember{name: member.name})
+		}
+	}
+	for name, provider := range providers {
+		if name == "" || IsLocalRoutingGroup(name) || strings.EqualFold(provider.VehicleType, "Compatible") {
+			continue
+		}
+		for _, proxy := range provider.Proxies {
+			member := providerMember{provider: name, name: proxy.Name}
+			if !wanted[member] {
+				// Older cores only report names. Accept a unique match, but
+				// never substitute another subscription for a scoped member.
+				member.provider = ""
+				if !wanted[member] {
+					continue
+				}
+			}
+			if _, duplicate := resolved[member]; duplicate {
+				delete(resolved, member)
+				delete(wanted, member)
+				continue
+			}
+			proxy.Provider = name
+			resolved[member] = proxy
+		}
+	}
+	return resolved
+}
+
+func proxyHealthFromRecord(cfg config.Config, proxy proxyRecord, providerOnly bool) ProxyHealth {
+	health := ProxyHealth{
+		SelectedProbeID: providerMember{proxy.NowProvider, proxy.Now}.probeID(),
+		Name:            proxy.Name,
+		Type:            proxy.Type,
+		Selected:        proxy.Now,
+		Provider:        proxy.Provider,
+		UDP:             proxy.UDP,
+		Status:          "untested",
+		Probeable:       proxyIsProbeable(proxy.Type),
+		providerOnly:    providerOnly,
+	}
+	if !providerOnly && health.Name == config.TailscaleProxyName && cfg.Tailscale.Enabled {
+		health.DisplayName = cfg.Tailscale.DisplayName
+		health.Type = "Tailscale"
+		health.Role = "tailnet"
+		if cfg.Tailscale.ExitNode != "" {
+			health.Role = "exit_node"
+		} else {
+			health.Probeable = false
+			health.Status = "available_on_demand"
+		}
+	}
+	if !providerOnly && health.Name == config.TailscaleExitGroupName && cfg.Tailscale.Enabled && cfg.Tailscale.ExitNode != "" {
+		health.DisplayName = cfg.Tailscale.DisplayName + " · Exit Node"
+		health.Role = "exit_node"
+	}
+	if !health.Probeable && health.Role != "tailnet" {
+		health.Status = "not_applicable"
+	}
+	if health.Probeable && len(proxy.History) > 0 {
+		latest := proxy.History[len(proxy.History)-1]
+		health.DelayMS = latest.Delay
+		health.TestedAt = latest.Time
+		if latest.Delay > 0 {
+			health.Status = "reachable"
+		} else {
+			health.Status = "unreachable"
+		}
+	} else if health.Probeable && proxy.Alive != nil && !*proxy.Alive {
+		// The core initializes nodes and groups with alive=true. Only a
+		// positive delay measurement is evidence of a successful probe.
+		health.Status = "unreachable"
+	}
+	return health
 }
 
 func fetchProxiesWithClient(ctx context.Context, cfg config.Config, client *http.Client) (proxiesResponse, error) {
@@ -456,13 +579,16 @@ func fetchProxiesWithClient(ctx context.Context, cfg config.Config, client *http
 	return body, nil
 }
 
-func measureProxyDelayWithClient(ctx context.Context, cfg config.Config, client *http.Client, proxyName, testURL string, timeout time.Duration) ProxyDelayResult {
-	result := ProxyDelayResult{Name: proxyName, Status: "unreachable", TestedAt: time.Now().UTC().Format(time.RFC3339), TestURL: testURL}
+func measureProxyDelayWithClient(ctx context.Context, cfg config.Config, client *http.Client, proxy ProxyHealth, testURL string, timeout time.Duration) ProxyDelayResult {
+	result := ProxyDelayResult{Name: proxy.Name, ProbeID: proxy.ProbeID, Status: "unreachable", TestedAt: time.Now().UTC().Format(time.RFC3339), TestURL: testURL}
 	query := url.Values{}
 	query.Set("url", testURL)
 	query.Set("timeout", fmt.Sprintf("%d", timeout.Milliseconds()))
-	path := "/proxies/" + url.PathEscape(proxyName) + "/delay?" + query.Encode()
-	req, err := newAPIRequest(ctx, cfg, http.MethodGet, path, nil)
+	path := "/proxies/" + url.PathEscape(proxy.Name) + "/delay"
+	if proxy.providerOnly {
+		path = "/providers/proxies/" + url.PathEscape(proxy.Provider) + "/" + url.PathEscape(proxy.Name) + "/healthcheck"
+	}
+	req, err := newAPIRequest(ctx, cfg, http.MethodGet, path+"?"+query.Encode(), nil)
 	if err != nil {
 		result.Status, result.Error = "error", err.Error()
 		return result
@@ -507,7 +633,7 @@ func measureProxyDelayWithClient(ctx context.Context, cfg config.Config, client 
 
 func proxyIsProbeable(proxyType string) bool {
 	switch strings.ToLower(strings.TrimSpace(proxyType)) {
-	case "reject", "rejectdrop", "reject-drop", "pass", "pass-rule", "compatible":
+	case "", "reject", "rejectdrop", "reject-drop", "pass", "passrule", "pass-rule", "compatible":
 		return false
 	default:
 		return true
@@ -616,7 +742,7 @@ func fetchProvidersWithClient(ctx context.Context, cfg config.Config, client *ht
 	}, nil
 }
 
-func fetchProxyProvidersWithClient(ctx context.Context, cfg config.Config, client *http.Client) ([]ProxyProvider, error) {
+func fetchProxyProviderRecords(ctx context.Context, cfg config.Config, client *http.Client) (map[string]proxyProviderRecord, error) {
 	req, err := newAPIRequest(ctx, cfg, http.MethodGet, "/providers/proxies", nil)
 	if err != nil {
 		return nil, err
@@ -639,8 +765,16 @@ func fetchProxyProvidersWithClient(ctx context.Context, cfg config.Config, clien
 		return nil, err
 	}
 
-	providers := make([]ProxyProvider, 0, len(body.Providers))
-	for name, provider := range body.Providers {
+	return body.Providers, nil
+}
+
+func fetchProxyProvidersWithClient(ctx context.Context, cfg config.Config, client *http.Client) ([]ProxyProvider, error) {
+	records, err := fetchProxyProviderRecords(ctx, cfg, client)
+	if err != nil {
+		return nil, err
+	}
+	providers := make([]ProxyProvider, 0, len(records))
+	for name, provider := range records {
 		if provider.Name == "" {
 			provider.Name = name
 		}
@@ -649,7 +783,7 @@ func fetchProxyProvidersWithClient(ctx context.Context, cfg config.Config, clien
 			proxies = append(proxies, ProviderProxy{
 				Name:  proxy.Name,
 				Type:  proxy.Type,
-				Alive: proxy.Alive,
+				Alive: proxy.Alive != nil && *proxy.Alive,
 			})
 		}
 		providers = append(providers, ProxyProvider{

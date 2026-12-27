@@ -303,8 +303,9 @@ source_url=$(sed -n 's/^SOURCE_URL=//p' "$MIHOMO_BUILD")
 grep -Fq -- '-tags with_gvisor' "$MIHOMO_BUILD" &&
   grep -Fq '0001-opensurge-packet-listener.patch' "$MIHOMO_BUILD" &&
   grep -Fq '0002-sing-tun-validate-packet-input.patch' "$MIHOMO_BUILD" &&
+  grep -Fq '0003-group-member-providers.patch' "$MIHOMO_BUILD" &&
   grep -Fq 'source_archive_valid' "$MIHOMO_BUILD" || {
-  echo "OpenSurge mihomo build must verify pinned source and apply the packet listener and sing-tun input validation patches" >&2
+  echo "OpenSurge mihomo build must verify pinned source and apply the packet listener, sing-tun input validation and group member provider patches" >&2
   exit 1
 }
 grep -Fq 'actions/attest@v4' "$RELEASE_WORKFLOW" || {
@@ -314,9 +315,9 @@ grep -Fq 'actions/attest@v4' "$RELEASE_WORKFLOW" || {
 grep -Fq 'OPENSURGE_MIHOMO_OUTPUT="$MIHOMO" OPENSURGE_MIHOMO_ARCH="$APP_ARCH"' "$ROOT/scripts/build-gui-installer.sh" &&
   grep -Fq '"$ROOT/scripts/build-opensurge-mihomo.sh"' "$ROOT/scripts/build-gui-installer.sh" &&
   grep -Fq 'OMG_PREPARED_MIHOMO_BINARY="$MIHOMO"' "$ROOT/scripts/build-gui-installer.sh" &&
-  grep -Fq 'TestMacTUNIPv6ConfigRealCore' "$ROOT/scripts/build-gui-installer.sh" &&
+  grep -Fq 'Test(MacTUNIPv6Config|PreparedProviderIdentity)RealCore' "$ROOT/scripts/build-gui-installer.sh" &&
   grep -Fq 'TestOpenSurgeIPv6WithoutNativeUplink' "$MIHOMO_BUILD" || {
-  echo "GUI package must validate or rebuild and test its exact core, including the absent IPv6 uplink matrix" >&2
+  echo "GUI package must check IPv6 uplink handling and provider identity on the packaged core" >&2
   exit 1
 }
 grep -Fq 'actions/upload-artifact@v7' "$RELEASE_WORKFLOW" || {

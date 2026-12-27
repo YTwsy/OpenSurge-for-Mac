@@ -907,6 +907,11 @@ html[data-theme="light"] .recovery-card-actions button,html[data-theme="light"] 
 .desktop-shell .workspace { padding-top:54px; }
 
 .overlay-preview-changes{max-height:calc(92vh - 200px);overflow:auto}
+.overlay-preview-blockers{grid-column:1/-1;background:transparent!important;padding:0!important}
+.overlay-preview-blocked{padding:18px 20px;display:grid;gap:10px}
+.overlay-preview-blocked p{margin:0;color:#789087;font-size:11px;line-height:1.6}
+.source-dns-note{display:block;margin-top:4px;opacity:.85}
+.source-jump-link{margin-top:6px;padding:0;text-align:left}
 .dns-reference-preview summary{cursor:pointer;font-size:12px;font-weight:700}
 .dns-reference-preview ul{margin:12px 0 0;padding:0;list-style:none}
 .dns-reference-preview li{display:grid;gap:5px;padding:12px 0;border-top:1px solid #29463b;overflow-wrap:anywhere}
@@ -929,7 +934,22 @@ html[data-theme="light"] .recovery-card-actions button,html[data-theme="light"] 
 .custom-dns-title>span{color:var(--dns-muted);font-size:11px;line-height:1.6}
 .custom-dns-body{padding-top:20px}
 .custom-dns-card fieldset{border:0;padding:0;margin:0;min-width:0}
-.custom-dns-enable{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 20px;cursor:pointer}
+.custom-dns-enable{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 16px;cursor:pointer}
+.custom-dns-target{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;margin-bottom:16px;border:1px solid var(--dns-border);border-radius:10px;background:var(--dns-surface)}
+.custom-dns-target>div{display:grid;gap:5px;flex:1 1 280px;min-width:0;overflow-wrap:anywhere;font-size:13px}
+.custom-dns-target small{color:var(--dns-muted);line-height:1.6}
+.custom-dns-target [role=alert]{color:#ffac9e}
+.source-validation>div{min-width:0;overflow-wrap:anywhere}
+.source-validation.invalid small{font-size:11px;line-height:1.5;color:inherit}
+.source-validation details{margin-top:6px;font-size:11px}
+.source-validation summary{cursor:pointer}
+.source-validation .source-dns-note{color:#9acbb6;font-size:10px;line-height:1.55}
+.custom-dns-mode{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin:0 0 18px;padding:12px 14px;border:1px solid var(--dns-border);border-radius:10px;background:var(--dns-surface)}
+.custom-dns-mode>div:first-child{display:grid;gap:3px;flex:1 1 260px;min-width:0}
+.custom-dns-mode strong{font-size:12px;font-weight:600}
+.custom-dns-mode small{color:var(--dns-muted);font-size:11px;line-height:1.6}
+.custom-dns-mode .segmented{flex:0 0 auto}
+.custom-dns-mode .segmented button{min-height:30px;padding:5px 10px;font-size:11px}
 .custom-dns-enable>span:first-child{display:grid;gap:4px}
 .custom-dns-enable strong{font-size:13px;font-weight:600}
 .custom-dns-enable small{color:var(--dns-muted);font-size:11px;line-height:1.6}

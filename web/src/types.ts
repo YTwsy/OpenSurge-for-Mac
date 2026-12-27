@@ -54,7 +54,14 @@ export type DoctorRunStatus = {
   completed_at?: string
 }
 export type Lease = { ip: string; mac: string; hostname?: string; registered_name?: string; expires_at: string; online: boolean }
-export type ProxyGroup = { name: string; type: string; selected: string; options: string[] }
+export type ProxyGroup = {
+  name: string
+  type: string
+  selected: string
+  selected_probe_id?: string
+  options: string[]
+  option_probe_ids?: string[]
+}
 export type LocalRoutingMode = 'rule' | 'global' | 'direct'
 export type LocalRouting = {
   schema_version: number
@@ -68,6 +75,8 @@ export type LocalRouting = {
   warning?: string
 }
 export type ProxyHealthEntry = {
+  probe_id?: string
+  selected_probe_id?: string
   name: string
   display_name?: string
   role?: 'tailnet' | 'exit_node'
@@ -85,7 +94,7 @@ export type ProxyHealthSnapshot = { schema_version: number; test_url: string; pr
 export type ProxyHealthTestResponse = {
   schema_version: number
   test_url: string
-  results: Array<{ name: string; status: ProxyHealthEntry['status']; delay_ms?: number; tested_at: string; test_url: string; error?: string }>
+  results: Array<{ name: string; probe_id?: string; status: ProxyHealthEntry['status']; delay_ms?: number; tested_at: string; test_url: string; error?: string }>
 }
 export type PolicyWorkspaceRequest =
   | { action: 'read' }
@@ -107,7 +116,7 @@ export type NetworkInterfaceOption = { interface: string; network_service: strin
 export type NetworkInterfacesResponse = { schema_version: number; interfaces: NetworkInterfaceOption[] }
 export type NetworkDefaults = { schema_version: number; mode: 'same_lan' | 'same_wifi_dhcp'; snapshot: NetworkSnapshot; gateway_ipv4: string; lan_prefix_len?: number; dhcp_range_start?: string; dhcp_range_end?: string; bypass_gateway?: string; bypass_dns: string[]; warnings: string[]; blockers: string[] }
 export type Recovery = { stage: string; topology?: string; required: boolean; updated_at?: string; recovery_notes?: string; network_snapshot?: NetworkSnapshot; client_validation_skipped?: boolean }
-export type GatewayPlan = { schema_version: number; revision: string; topology: string; snapshot: NetworkSnapshot; protected_ipv4: string[]; dhcp_servers: string[]; warnings: string[]; blockers: string[] }
+export type GatewayPlan = { dns_conflict?: boolean; system_dns_adaptations?: SystemDNSAdaptation[]; schema_version: number; revision: string; topology: string; snapshot: NetworkSnapshot; protected_ipv4: string[]; dhcp_servers: string[]; warnings: string[]; blockers: string[] }
 export type Operation = {
   id: string; kind: string; state: string; error?: string
   phase?: string; phase_started_at?: string; notices?: string[]
@@ -239,6 +248,8 @@ export type Source = {
   effective_inventory?: SourceInventory
   overlay_compatible?: boolean
   overlay_validation?: string
+  dns_conflict?: boolean
+  system_dns_adaptations?: SystemDNSAdaptation[]
 }
 
 export type SourceInventory = {
@@ -263,7 +274,7 @@ export type ProfileOverlayDocument = {
   proxy_providers: ProfileOverlayMappingOps
   proxy_groups: ProfileOverlaySequenceOps & { patch: ProfileOverlayGroupPatch[] }
   rule_providers: ProfileOverlayMappingOps
-  dns: { merge: Record<string, unknown>; append: Record<string, unknown[]> }
+  dns: { merge: Record<string, unknown>; replace?: Record<string, unknown>; append: Record<string, unknown[]>; remove?: string[] }
 }
 export type ProfileOverlay = {
   schema_version: number
@@ -285,8 +296,17 @@ export type DNSReference = {
   service: 'self' | 'independent'
 }
 
+export type SystemDNSAdaptation = {
+  field: string
+  original: string
+  action: 'bound_captured' | 'deferred_to_start' | 'omitted' | 'removed_fallback' | 'temporary_bootstrap' | 'fallback_bootstrap' | 'kept_explicit' | 'unavailable' | 'engine_default'
+  effective?: string
+}
+
 export type ProfileOverlayPreview = {
   dns_references?: DNSReference[]
+  system_dns_adaptations?: SystemDNSAdaptation[]
+  blockers?: string[]
   schema_version: number
   source_id: string
   source_yaml: string
@@ -458,10 +478,12 @@ export type ConnectionObservation = DeviceTraffic & {
   connections: ObservedConnection[]
 }
 
-export type CustomDNSDocument = { schema_version: number; enabled: boolean; yaml: string }
-export type CustomDNSDraft = { schema_version: number; revision: string; document: CustomDNSDocument; desired: boolean; applied: boolean; hosts: number; policies: number }
+export type CustomDNSMode = 'merge' | 'replace'
+export type CustomDNSDocument = { schema_version: number; enabled: boolean; mode?: CustomDNSMode | ''; yaml: string }
+export type DNSPreviewSource = Pick<Source, 'id' | 'name' | 'digest'>
+export type CustomDNSDraft = { empty_nameserver?: boolean; uses_default_upstreams?: boolean; schema_version: number; revision: string; document: CustomDNSDocument; desired: boolean; applied: boolean; hosts: number; policies: number }
 export type CustomDNSChange = { field: string; before: string; after: string; source: string }
 export type CustomDNSImport = { document: CustomDNSDocument; sections: string[] }
-export type CustomDNSPreview = { changes: CustomDNSChange[]; warnings: string[]; blockers: string[]; final_yaml: string; base_yaml: string; overlay_yaml: string; custom_yaml: string; managed_changes: CustomDNSChange[]; mac_ready: boolean; downstream_ready: boolean; dns_references: DNSReference[] }
+export type CustomDNSPreview = { changes: CustomDNSChange[]; warnings: string[]; blockers: string[]; final_yaml: string; base_yaml: string; overlay_yaml: string; custom_yaml: string; managed_changes: CustomDNSChange[]; mac_ready: boolean; downstream_ready: boolean; dns_references: DNSReference[]; system_dns_adaptations?: SystemDNSAdaptation[] }
 
 export type DeviceIdentityUpdate = { device_id: string; from_ipv4: string; from_mac: string; to_ipv4: string; to_mac: string }

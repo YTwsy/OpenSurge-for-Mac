@@ -47,7 +47,7 @@ else:
     dependency_test = args[0] == 'test' and module in args
     with open(os.environ['CALLS'], 'a') as log:
         log.write(('dependency-test' if dependency_test else args[0]) + '\n')
-    assert pathlib.Path('source.txt').read_text() == 'after\n'
+    assert pathlib.Path('source.txt').read_text() == 'providers\n'
     if dependency_test:
         assert args[args.index('-run') + 1] == '^TestOpenSurgePacketValidation'
         sys.exit(int(os.environ.get('FAIL_DEPENDENCY_TEST', '0')))
@@ -80,6 +80,8 @@ class MihomoCache(unittest.TestCase):
         (patchdir / 'overlay/listener').mkdir()
         self.patch = patchdir / '0001-opensurge-packet-listener.patch'
         self.patch.write_text('--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-before\n+after\n')
+        self.provider_patch = patchdir / '0003-group-member-providers.patch'
+        self.provider_patch.write_text('--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-after\n+providers\n')
         self.dependency_patch = patchdir / '0002-sing-tun-validate-packet-input.patch'
         self.dependency_patch.write_text('--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-before\n+validated\n')
         self.sing_tun = self.root / 'cached sing-tun'
@@ -180,7 +182,7 @@ class MihomoCache(unittest.TestCase):
 
     def test_changed_patch_overlay_and_builder_invalidate(self):
         self.run_build()
-        for count, path in enumerate([self.patch, self.dependency_patch, self.overlay, self.builder], 2):
+        for count, path in enumerate([self.patch, self.dependency_patch, self.provider_patch, self.overlay, self.builder], 2):
             with path.open('a') as file:
                 file.write('\n')
             self.run_build()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func readinessManager(t *testing.T, api, script string) Manager {
 	if err := runtime.Ensure(m.paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(m.paths.MihomoConfig, []byte("dns: {enable: false}\n"), 0o600); err != nil {
+	if err := os.WriteFile(m.paths.MihomoConfig, []byte("dns: {enable: false}\nexternal-controller: "+controllerAddress(api)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cfg.Mihomo.Binary, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
@@ -40,16 +41,24 @@ func readinessManager(t *testing.T, api, script string) Manager {
 }
 
 func TestStartContextWaitsForDelayedAPIAndKeepsDetachedProcess(t *testing.T) {
+	// Serve the delayed API in the actual detached child. A different
+	// process answering /version must never satisfy this readiness test.
 	readyAt := time.Now().Add(2400 * time.Millisecond)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if time.Now().Before(readyAt) {
-			http.Error(w, "initializing", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`{"version":"delayed-test"}`))
-	}))
-	defer server.Close()
-	m := readinessManager(t, server.URL, "exec sleep 30")
+	if addr := os.Getenv("OMG_TEST_DELAYED_CONTROLLER"); addr != "" {
+		t.Fatal(http.ListenAndServe(addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if time.Now().Before(readyAt) {
+				http.Error(w, "initializing", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"version":"delayed-test"}`))
+		})))
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, _, _ := loopbackListenerAddresses(t)
+	m := readinessManager(t, "http://"+addr, "export OMG_TEST_DELAYED_CONTROLLER="+addr+"\nexec '"+strings.ReplaceAll(executable, "'", "'\"'\"'")+"' -test.run=^"+t.Name()+"$")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	pid, err := m.StartContext(ctx)
@@ -85,7 +94,8 @@ func TestWaitForAPIBoundedTimeoutRetainsLastProbe(t *testing.T) {
 }
 
 func TestStartContextEarlyExitPreservesDiagnosticAndCleansProcess(t *testing.T) {
-	m := readinessManager(t, "http://127.0.0.1:1", "printf 'level=fatal msg=controlled-startup-failure\\n'\nexit 1")
+	addr, _, _ := loopbackListenerAddresses(t)
+	m := readinessManager(t, addr, "printf 'level=fatal msg=controlled-startup-failure\\n'\nexit 1")
 	var stoppedPID int
 	m.stopPID = func(pid int, timeout time.Duration) error {
 		stoppedPID = pid
@@ -103,9 +113,8 @@ func TestStartContextEarlyExitPreservesDiagnosticAndCleansProcess(t *testing.T) 
 }
 
 func TestStartContextCancellationCleansStartedProcess(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	defer server.Close()
-	m := readinessManager(t, server.URL, "exec sleep 30")
+	addr, _, _ := loopbackListenerAddresses(t)
+	m := readinessManager(t, addr, "exec sleep 30")
 	var stoppedPID int
 	m.stopPID = func(pid int, timeout time.Duration) error {
 		stoppedPID = pid
@@ -136,7 +145,7 @@ func TestReadinessStagesHonorCancellation(t *testing.T) {
 			case "API":
 				err = m.waitForAPI(ctx, os.Getpid(), time.Second)
 			case "DNS":
-				err = m.waitForDNS(ctx, os.Getpid(), "ready.invalid", time.Second)
+				err = m.waitForDNS(ctx, os.Getpid(), "*:1053", "ready.invalid", time.Second)
 			case "TUN":
 				err = m.waitForTUN(ctx, os.Getpid(), time.Second)
 			default:
@@ -156,5 +165,40 @@ func TestFailedStartupReturnsOwnershipWhenCleanupFails(t *testing.T) {
 	pid, err := m.failedStart(1234, context.Canceled)
 	if pid != 1234 || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "controlled cleanup failure") {
 		t.Fatalf("lost failed startup ownership: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestListenerRecordsMatchExactAddressAndProtocol(t *testing.T) {
+	listeners := gatewayListeners("127.0.0.1:9090", "0.0.0.0:7890", "0.0.0.0:1053")
+	records := "p12\nf1\nPTCP\nn127.0.0.1:9090\nTST=LISTEN\nf2\nPTCP\nn*:7890\nTST=LISTEN\nf3\nPUDP\nn*:7890\nf4\nPTCP\nn*:1053\nTST=LISTEN\nf5\nPUDP\nn*:1053\n"
+	if err := checkListenerRecords(12, listeners, records); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range [][2]string{{":9090", ":9091"}, {"TST=LISTEN", "TST=ESTABLISHED"}, {"n*:7890", "n127.0.0.1:7890"}, {"PUDP\nn*:1053", "PUDP\nn*:1053->127.0.0.1:53"}, {"PUDP\nn*:7890", "PUDP\nn*:7891"}} {
+		if err := checkListenerRecords(12, listeners, strings.Replace(records, tc[0], tc[1], 1)); err == nil {
+			t.Fatalf("accepted invalid listener %v", tc)
+		}
+	}
+}
+
+func TestEngineDoesNotOwnAnotherProcessController(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	child := exec.Command("sleep", "10")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if err := verifyEngineListeners(t.Context(), child.Process.Pid, gatewayListeners(addr, "", "")); err == nil {
+		t.Fatal("borrowed another controller")
+	}
+}
+
+func TestWrittenListenersRequireTheConfiguredController(t *testing.T) {
+	for _, data := range []string{"dns: {enable: false}", "external-controller: 127.0.0.1:8901"} {
+		if _, _, err := writtenListeners([]byte(data), "127.0.0.1:8902"); err == nil {
+			t.Error("accepted a controller outside the ownership check")
+		}
 	}
 }

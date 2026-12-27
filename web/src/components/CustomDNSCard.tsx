@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { t } from '../i18n'
+import { systemDNSAction } from '../systemDNS'
 import { desktopAction, isDesktop } from '../desktop'
 import { customDNSStatus } from './CustomDNSStatus'
 import type { OperationNotification } from './OperationNotifications'
 import { ValidationSummary } from './ValidationSummary'
-import type { CustomDNSChange, CustomDNSDocument, CustomDNSDraft, CustomDNSImport, CustomDNSPreview } from '../types'
+import type { CustomDNSChange, CustomDNSDocument, CustomDNSDraft, CustomDNSImport, CustomDNSMode, CustomDNSPreview, DNSPreviewSource, SystemDNSAdaptation } from '../types'
 
 const example = `hosts:
   nas.home.arpa: 192.168.50.10
@@ -28,7 +29,23 @@ async function download(name: string, content: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, applying = false, applyDisabled = false, loadError = '', onOpenNetwork, onCheckNetwork = onOpenNetwork, onDirtyChange, navigationRequest = 0 }: {
+function effectiveCustomDNSMode(document: CustomDNSDocument | null | undefined): CustomDNSMode {
+  return document?.mode === 'replace' ? 'replace' : 'merge'
+}
+
+function sameCustomDNSDocument(left: CustomDNSDocument | null | undefined, right: CustomDNSDocument | null | undefined): boolean {
+  if (!left || !right) return left === right
+  return left.schema_version === right.schema_version
+    && left.enabled === right.enabled
+    && effectiveCustomDNSMode(left) === effectiveCustomDNSMode(right)
+    && left.yaml === right.yaml
+}
+
+export function DefaultUpstreamsWarning() {
+  return <p className="notice warn" role="alert">{t('未指定 dns.nameserver，将使用 1.1.1.1 和 8.8.8.8（明文 UDP 53）。若当前网络无法可靠访问这些地址，请填写可用的 DNS 上游。')}</p>
+}
+
+export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, applying = false, applyDisabled = false, loadError = '', onOpenNetwork, onCheckNetwork = onOpenNetwork, onDirtyChange, navigationRequest = 0, previewSource, previewSourceStale, onReturnToSource }: {
   saved: CustomDNSDraft | null
   onSaved: (value: CustomDNSDraft) => void | Promise<void>
   onNotify: (notification: OperationNotification) => void
@@ -41,22 +58,28 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
   onCheckNetwork?: () => void
   onDirtyChange?: (dirty: boolean) => void
   navigationRequest?: number
+  previewSource?: DNSPreviewSource
+  previewSourceStale?: boolean
+  onReturnToSource?: () => void
 }) {
   const [draft, setDraft] = useState<CustomDNSDocument | null>(null)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<(CustomDNSImport & { name: string }) | null>(null)
-  const [preview, setPreview] = useState<CustomDNSPreview | null>(null)
+  const [result, setPreview] = useState<{ key: string; data: CustomDNSPreview } | null>(null)
+  const previewKey = previewSource ? previewSource.id + '/' + previewSource.digest : ''
+  const preview = !previewSourceStale && result?.key === previewKey ? result.data : null
+  useEffect(() => { setPreview(null) }, [previewKey, previewSourceStale])
   const savedRef = useRef<CustomDNSDraft | null>(null)
   const hostsFile = useRef<HTMLInputElement>(null)
   const yamlFile = useRef<HTMLInputElement>(null)
   const details = useRef<HTMLDetailsElement>(null)
   const summary = useRef<HTMLElement>(null)
-  const dirty = Boolean(draft && saved && JSON.stringify(draft) !== JSON.stringify(saved.document))
+  const dirty = Boolean(draft && saved && !sameCustomDNSDocument(draft, saved.document))
 
   useEffect(() => {
     if (!saved) return
     const previous = savedRef.current
-    setDraft(current => !current || JSON.stringify(current) === JSON.stringify(previous?.document) ? saved.document : current)
+    setDraft(current => !current || sameCustomDNSDocument(current, previous?.document) ? saved.document : current)
     savedRef.current = saved
   }, [saved])
 
@@ -89,6 +112,17 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
   }
 
   function edit(value: CustomDNSDocument) { setDraft(value); setPreview(null) }
+  function setMode(mode: CustomDNSMode) {
+    if (!draft) return
+    if (mode === 'replace') {
+      edit({ ...draft, mode: 'replace' })
+    } else {
+      const next = { ...draft }
+      delete next.mode
+      edit(next)
+    }
+  }
+  const activeMode = effectiveCustomDNSMode(draft)
 
   const status = loadError ? '状态未知' : dirty ? '有未保存的修改' : saved ? customDNSStatus(saved, running) : '正在加载…'
   const statusTone = loadError ? 'off' : dirty || (saved && !saved.desired) ? 'draft' : saved?.applied ? 'live' : saved?.document.enabled ? 'ready' : 'off'
@@ -100,12 +134,24 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
         <div className="profile-overlay-symbol"><DNSIcon name="network" /></div>
         <div>
           <small>ADVANCED · CUSTOM DNS</small>
-          <div className="custom-dns-title"><h2>{t('自定义 DNS')}</h2>{saved && <span>{t('{{hosts}} 个映射 · {{policies}} 个上游策略', { hosts: saved.hosts, policies: saved.policies })}</span>}</div>
+          <div className="custom-dns-title"><h2>{t('自定义 DNS')}</h2>{saved && <span>{t('{{hosts}} 个映射 · {{policies}} 个上游策略', { hosts: saved.hosts, policies: saved.policies })}{saved.document.mode === 'replace' ? ` · ${t('完全替代订阅 DNS')}` : ''}</span>}</div>
           <p>{t('固定域名地址，或为指定域名设置 DNS 上游。')}</p>
         </div>
         <div className="profile-overlay-controls"><span className={`overlay-status ${statusTone}`}>{t(status)}</span><i aria-hidden="true">⌄</i></div>
       </summary>
       <div className="custom-dns-body">
+      {!previewSource && window.history.state?.fromNetwork && <div className="custom-dns-target">
+        <small>{t('保存草稿后可返回网络设置，重新检查当前来源和 DNS。')}</small>
+        <button type="button" disabled={busy || applying || dirty || Boolean(pending)} onClick={onOpenNetwork}>{t('返回网络设置重新检查')}</button>
+      </div>}
+      {previewSource && <div className="custom-dns-target">
+        <div><strong>{t('正在预览「{{name}}」的 DNS', { name: previewSource.name })}</strong>
+          <small>{t('仅用于预览，不会切换当前来源。保存草稿后，请回到来源卡片选择要应用的订阅。')}</small>
+          {previewSourceStale && <small role="alert">{t('此来源已更新或移除，请返回来源列表重新选择。')}</small>}
+        </div>
+        <button type="button" disabled={busy} onClick={onReturnToSource}>{t('返回来源列表')}</button>
+      </div>}
+      {saved?.empty_nameserver && !dirty && <p className="notice warn" role="alert">{t('已保存的 dns.nameserver 为空。请填写至少一个上游或删除该字段，再启用自定义 DNS。')}</p>}
       {draft && <fieldset disabled={busy || applying || Boolean(pending)}>
         <label className="custom-dns-enable">
           <span><strong>{t('启用自定义 DNS')}</strong><small>{t('同时用于 Mac TUN 与使用 OpenSurge DNS 的下游设备。')}</small></span>
@@ -115,6 +161,20 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
             <i aria-hidden="true" />
           </span>
         </label>
+        <div className="custom-dns-mode" role="group" aria-label={t('订阅 DNS 处理方式')}>
+          <div>
+            <strong>{t('订阅 DNS 处理方式')}</strong>
+            <small>{t(activeMode === 'replace'
+              ? '仅使用自定义 dns，继续合并订阅 hosts。省略 dns.nameserver 时将使用 1.1.1.1 和 8.8.8.8（明文 UDP 53）。'
+              : '同名自定义项覆盖订阅与全局附加配置，未写项继续继承。')}</small>
+          </div>
+          <div className="segmented">
+            <button type="button" aria-pressed={activeMode === 'merge'} onClick={() => setMode('merge')}>{t('与订阅 DNS 合并')}</button>
+            <button type="button" aria-pressed={activeMode === 'replace'} onClick={() => setMode('replace')}>{t('完全替代订阅 DNS')}</button>
+          </div>
+        </div>
+        {activeMode === 'replace' && <p role="note" className="notice warn">{t('完全替代对所有订阅生效，切换或刷新订阅后仍将使用自定义 DNS。')}</p>}
+        {activeMode === 'replace' && !dirty && saved?.uses_default_upstreams && <DefaultUpstreamsWarning />}
         <div className="custom-dns-editor">
           <div className="custom-dns-editor-toolbar">
             <label htmlFor="custom-dns-yaml"><DNSIcon name="file" />{t('自定义 DNS YAML')}</label>
@@ -141,7 +201,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
           <summary><DNSIcon name="info" />{t('导入格式与覆盖规则')}<DNSIcon name="chevron" /></summary>
           <div>
             <p>{t('导入 hosts 或仅含 hosts / dns 的 YAML，同时用于 Mac TUN 与使用 OpenSurge DNS 的下游设备。')}</p>
-            <p>{t('同名自定义项覆盖订阅及全局附加配置；删除覆盖项恢复继承。DHCP 名称保留给租约解析。')}</p>
+            <p>{t('同名自定义项覆盖订阅及全局附加配置；删除覆盖项恢复继承。切换为“完全替代订阅 DNS”可彻底忽略订阅自带的 dns 区块（含 system 解析器与复杂 policy）。DHCP 名称保留给租约解析。')}</p>
             <p>{t('保存只更新草稿。通过停止后启动网关，或重新应用来源使其生效；禁用也需应用。')}</p>
           </div>
         </details>
@@ -151,7 +211,11 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
             <button className="custom-dns-reset" type="button" onClick={() => void work(async () => {
               const value = await api.customDNS(); setDraft(value.document); setPreview(null); await onSaved(value)
             })}><DNSIcon name="refresh" />{t('重新载入草稿')}</button>
-            <button type="button" onClick={() => void work(async () => setPreview(await api.previewCustomDNS(draft)))}><DNSIcon name="preview" />{t('预览')}</button>
+            <button type="button" disabled={previewSourceStale} onClick={() => void work(async () => {
+              setPreview(null)
+              const data = await api.previewCustomDNS(draft, previewSource)
+              setPreview({ key: previewKey, data })
+            })}><DNSIcon name="preview" />{t('预览')}</button>
             <button className="primary" type="button" disabled={!saved || !dirty} onClick={() => void work(async () => {
               if (!saved) return
               const value = await api.saveCustomDNS(draft, saved.revision)
@@ -162,7 +226,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
           </div>
         </div>
       </fieldset>}
-      {saved && showApply && <div className={`custom-dns-apply ${dirty ? 'unsaved' : ''}`}>
+      {!previewSource && saved && showApply && <div className={`custom-dns-apply ${dirty ? 'unsaved' : ''}`}>
         <div className="custom-dns-apply-copy"><span className="custom-dns-apply-icon"><DNSIcon name={dirty ? 'file' : 'info'} /></span><div>
           <strong>{t('应用到网关')}</strong>
           {dirty ? <p>{t('请先保存自定义 DNS 草稿，再应用配置。')}</p> : !saved.desired && <p>{t('自定义 DNS 有待应用的修改；关闭开关也需要应用。')}</p>}
@@ -177,7 +241,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
         <div className="custom-dns-actions"><button className="primary" type="button" onClick={() => { edit(pending.document); setPending(null) }}>{t('采用导入内容')}</button><button type="button" onClick={() => setPending(null)}>{t('取消')}</button></div>
       </div>}
       {preview && <div className="custom-dns-preview" role="region" aria-label={t('最终 DNS 配置')}>
-        <h3>{t('最终 DNS 配置')}</h3>
+        <h3>{t('最终 DNS 配置')}{previewSource && ' · ' + previewSource.name}</h3>
         <p>{t('预览以已保存的网络设置为准；配置检查不代表真实查询验收。')}</p>
         <div className="custom-dns-actions"><span className={`pill ${preview.mac_ready ? 'ok' : ''}`}>{t('Mac TUN')} · {t(preview.mac_ready ? '配置前提满足' : '配置前提未满足')}</span><span className={`pill ${preview.downstream_ready ? 'ok' : ''}`}>{t('下游 DNS')} · {t(preview.downstream_ready ? '配置前提满足' : '配置前提未满足')}</span></div>
         {(!preview.mac_ready || !preview.downstream_ready) && <button type="button" onClick={onCheckNetwork}>{t('前往网络设置检查')}</button>}
@@ -189,6 +253,7 @@ export function CustomDNSCard({ saved, onSaved, onNotify, running, onApply, appl
         <details><summary>{t('全局附加配置')}</summary><pre>{preview.overlay_yaml}</pre></details>
         <pre>{preview.final_yaml}</pre>
         <p className="muted">{t('hosts 先于上游策略匹配；更具体的域名可能优先于通配。节点和 Provider 也可能使用 hosts。')}</p>
+        {preview.system_dns_adaptations && preview.system_dns_adaptations.length > 0 && <details><summary>{t('Mac 系统 DNS 自动适配')}</summary><pre>{preview.system_dns_adaptations.map(formatSystemDNSAdaptation).join('\n')}</pre></details>}
         {preview.dns_references.length > 0 && <details><summary>{t('DNS 服务引用')}</summary><pre>{preview.dns_references.map(item => `${item.field}: ${item.target} → ${item.effective} (${item.source})`).join('\n')}</pre></details>}
       </div>}
       {!draft && <button type="button" disabled={busy} onClick={() => void work(async () => { const value = await api.customDNS(); await onSaved(value) })}>{t('重新载入草稿')}</button>}
@@ -216,5 +281,9 @@ function DNSIcon({ name }: { name: 'network' | 'chevron' | 'file' | 'upload' | '
 
 function DNSChanges({ title, changes }: { title: string; changes: CustomDNSChange[] }) {
   if (!changes.length) return null
-  return <details><summary>{title}</summary><div className="table-scroll"><table><thead><tr><th>{t('字段')}</th><th>{t('覆盖前')}</th><th>{t('覆盖后')}</th></tr></thead><tbody>{changes.map((change, i) => <tr key={i}><td><code>{change.field}</code></td><td><pre>{change.before || '—'}</pre></td><td><pre>{change.after}</pre></td></tr>)}</tbody></table></div></details>
+  return <details><summary>{title}</summary><div className="table-scroll"><table><thead><tr><th>{t('字段')}</th><th>{t('覆盖前')}</th><th>{t('覆盖后')}</th></tr></thead><tbody>{changes.map((change, i) => <tr key={i}><td><code>{change.field}</code></td><td><pre>{change.before || '—'}</pre></td><td><pre>{change.after || '—'}</pre></td></tr>)}</tbody></table></div></details>
+}
+
+function formatSystemDNSAdaptation(item: SystemDNSAdaptation): string {
+  return [item.field, item.original, item.effective, systemDNSAction(item)].filter(Boolean).join(' → ')
 }

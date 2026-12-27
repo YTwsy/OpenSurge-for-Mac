@@ -46,3 +46,38 @@ func SaveSystemDNSBackups(path string, backups map[string]SystemDNSSnapshot) err
 	defer dir.Close()
 	return dir.Sync()
 }
+
+// DHCPDNS is short-lived resolver evidence, never a restore instruction.
+// Servers set by the user remain exclusively in SystemDNSSnapshot.
+type DHCPDNS struct {
+	BootID     string   `json:"boot_id"`
+	ServiceID  string   `json:"service_id"`
+	Interface  string   `json:"interface"`
+	IPv4       string   `json:"ipv4"`
+	Router     string   `json:"router"`
+	SubnetMask string   `json:"subnet_mask"`
+	Resolvers  []string `json:"resolvers"`
+	Domains    []string `json:"domains,omitempty"`
+}
+
+func (p Paths) SaveDHCPDNS(snapshot *DHCPDNS) error {
+	if snapshot == nil {
+		return RemoveState(p.DHCPDNSFile)
+	}
+	return saveJSON(p.DHCPDNSFile, snapshot)
+}
+
+func (p Paths) LoadDHCPDNS() (*DHCPDNS, error) {
+	data, err := os.ReadFile(p.DHCPDNSFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var snapshot DHCPDNS
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}

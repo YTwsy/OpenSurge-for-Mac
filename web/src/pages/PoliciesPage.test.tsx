@@ -130,6 +130,62 @@ describe('PoliciesPage', () => {
     expect(api.testProxyHealth).not.toHaveBeenCalled()
   })
 
+  it('enables group testing for untested subscription members and displays their delays', async () => {
+    workspace.groups = [{ name: 'Asia', type: 'Selector', selected: 'Proxy-A', options: ['Proxy-A', 'Proxy-B'] }]
+    workspace.health.proxies = health.proxies.filter(proxy => proxy.provider === 'home').map(proxy => ({
+      ...proxy, status: 'untested', delay_ms: undefined, tested_at: undefined,
+    }))
+    render(<PoliciesPageHarness />)
+    const button = await screen.findByRole('button', { name: '检测本组' })
+    expect(button).toHaveProperty('disabled', false)
+    expect(button.parentElement?.textContent).toContain('0 / 2 可达')
+    workspace.health = structuredClone(health)
+    await userEvent.click(button)
+    expect(api.policyWorkspace).toHaveBeenCalledWith({ action: 'test', names: ['Proxy-A', 'Proxy-B'] }, expect.anything())
+    await waitFor(() => expect(button.parentElement?.textContent).toContain('1 / 2 可达'))
+    expect(within(screen.getByRole('button', { name: 'Asia 选择 Proxy-A' })).getByText('86 ms')).toBeTruthy()
+    expect(within(screen.getByRole('button', { name: 'Asia 选择 Proxy-B' })).getByText('超时')).toBeTruthy()
+  })
+
+  it('keeps same-name providers separate in selectors, automated groups and streamed tests', async () => {
+    const name = ' HK / % '
+    const options = [name, name]
+    const option_probe_ids = ['id-a', 'id-b']
+    workspace.groups = [
+      { name: 'Asia', type: 'Selector', options, option_probe_ids, selected: name, selected_probe_id: 'id-a' },
+      { name: 'Auto', type: 'URLTest', options, option_probe_ids, selected: name, selected_probe_id: 'id-b' },
+    ]
+    workspace.health.proxies = ['Home', 'Work'].map((provider, i) => ({
+      name, provider, probe_id: option_probe_ids[i], type: 'Http', status: 'untested', udp: false, probeable: true,
+    }))
+    render(<PoliciesPageHarness />)
+    const home = await screen.findByRole('button', { name: /Asia 选择 HK .*Home/ })
+    const work = screen.getByRole('button', { name: /Asia 选择 HK .*Work/ })
+    expect(home.getAttribute('aria-pressed')).toBe('true')
+    expect(work.getAttribute('aria-pressed')).toBe('false')
+    expect(work).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: /Auto 选择 HK .*Work/ }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText(/只能选择同名的第一项/)).toBeTruthy()
+
+    let observer!: PolicyTestObserver
+    let finish!: (snapshot: PolicyWorkspaceSnapshot) => void
+    vi.mocked(api.policyWorkspace).mockImplementationOnce((_, updates) => {
+      observer = updates!
+      return new Promise(resolve => { finish = resolve })
+    })
+    await userEvent.click(screen.getByRole('button', { name: '检测当前视图' }))
+    expect(api.policyWorkspace).toHaveBeenCalledWith({ action: 'test', names: option_probe_ids }, expect.anything())
+    await act(async () => observer.onResult({ name, probe_id: 'id-b', status: 'reachable', delay_ms: 57, tested_at: new Date().toISOString(), test_url: health.test_url }))
+    expect(within(work).getByText('57 ms')).toBeTruthy()
+    expect(within(home).getByText('检测中…')).toBeTruthy()
+    await act(async () => finish(structuredClone(workspace)))
+    await userEvent.type(screen.getByRole('searchbox', { name: '搜索策略组或节点' }), 'Work')
+    expect(screen.queryByRole('button', { name: /Asia 选择 HK .*Home/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Asia 选择 HK .*Work/ })).toHaveProperty('disabled', true)
+    await userEvent.click(screen.getByRole('button', { name: '检测当前视图' }))
+    expect(api.policyWorkspace).toHaveBeenLastCalledWith({ action: 'test', names: ['id-b'] }, expect.anything())
+  })
+
   it.each(['running', 'prepared'] as const)('shows each finished node while another is still being tested in %s mode', async mode => {
     workspace.mode = mode
     render(<PoliciesPageHarness data={mode === 'running' ? overview : null} />)

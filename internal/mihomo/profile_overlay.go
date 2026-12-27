@@ -76,8 +76,10 @@ type ProfileOverlayGroupPatch struct {
 }
 
 type ProfileOverlayDNSOps struct {
-	Merge  map[string]any   `json:"merge" yaml:"merge"`
-	Append map[string][]any `json:"append" yaml:"append"`
+	Merge   map[string]any   `json:"merge" yaml:"merge"`
+	Replace map[string]any   `json:"replace,omitempty" yaml:"replace,omitempty"`
+	Append  map[string][]any `json:"append" yaml:"append"`
+	Remove  []string         `json:"remove,omitempty" yaml:"remove,omitempty"`
 }
 
 type ProfileOverlayComposition struct {
@@ -193,6 +195,17 @@ func ValidateProfileOverlay(document ProfileOverlayDocument) error {
 			return fmt.Errorf("dns.%s is not a supported resolver or filtering field for a profile overlay", field)
 		}
 	}
+	for field := range document.DNS.Replace {
+		if gatewayOwnedDNSFields[field] {
+			return fmt.Errorf("dns.%s is managed by OpenSurge and cannot be changed by a profile overlay", field)
+		}
+		if !profileOverlayDNSFields[field] {
+			return fmt.Errorf("dns.%s is not a supported resolver or filtering field for a profile overlay", field)
+		}
+		if _, exists := document.DNS.Merge[field]; exists {
+			return fmt.Errorf("dns.%s cannot appear in both dns.merge and dns.replace", field)
+		}
+	}
 	for field, values := range document.DNS.Append {
 		if gatewayOwnedDNSFields[field] {
 			return fmt.Errorf("dns.%s is managed by OpenSurge and cannot be changed by a profile overlay", field)
@@ -203,6 +216,34 @@ func ValidateProfileOverlay(document ProfileOverlayDocument) error {
 		if len(values) == 0 {
 			return fmt.Errorf("dns.append.%s must contain at least one value", field)
 		}
+	}
+	removed := map[string]bool{}
+	for _, field := range document.DNS.Remove {
+		if strings.TrimSpace(field) != field || field == "" {
+			return fmt.Errorf("dns.remove entries must be non-empty trimmed field names")
+		}
+		if gatewayOwnedDNSFields[field] {
+			return fmt.Errorf("dns.%s is managed by OpenSurge and cannot be changed by a profile overlay", field)
+		}
+		if !profileOverlayDNSFields[field] {
+			return fmt.Errorf("dns.%s is not a supported resolver or filtering field for a profile overlay", field)
+		}
+		if field == "nameserver" {
+			return fmt.Errorf("dns.remove cannot remove nameserver; use dns.replace or dns.merge to set explicit resolvers")
+		}
+		if removed[field] {
+			return fmt.Errorf("dns.remove contains duplicate field %q", field)
+		}
+		if _, exists := document.DNS.Merge[field]; exists {
+			return fmt.Errorf("dns.%s cannot appear in both dns.remove and dns.merge", field)
+		}
+		if _, exists := document.DNS.Replace[field]; exists {
+			return fmt.Errorf("dns.%s cannot appear in both dns.remove and dns.replace", field)
+		}
+		if _, exists := document.DNS.Append[field]; exists {
+			return fmt.Errorf("dns.%s cannot appear in both dns.remove and dns.append", field)
+		}
+		removed[field] = true
 	}
 	return nil
 }
@@ -268,6 +309,14 @@ func ComposeProfileOverlay(source []byte, document ProfileOverlayDocument) (Prof
 	dns, err := decodeSingleYAMLMapping([]byte(base.dnsResolverFields))
 	if err != nil {
 		return ProfileOverlayComposition{}, fmt.Errorf("parse retained imported DNS: %w", err)
+	}
+	// A removed or replaced field may own an anchor used by another field.
+	// Expand before editing so retained aliases keep their original values.
+	if len(document.DNS.Remove) != 0 || len(document.DNS.Replace) != 0 {
+		dns, err = copyDNSNode(dns)
+		if err != nil {
+			return ProfileOverlayComposition{}, err
+		}
 	}
 	if err := applyOverlayDNS(dns, document.DNS); err != nil {
 		return ProfileOverlayComposition{}, err
@@ -585,6 +634,22 @@ func importedRulesHaveTerminalMatch(rules *yaml.Node) bool {
 }
 
 func applyOverlayDNS(dns *yaml.Node, operations ProfileOverlayDNSOps) error {
+	for _, field := range operations.Remove {
+		if index := mappingValueIndex(dns, field); index >= 0 {
+			dns.Content = append(dns.Content[:index-1], dns.Content[index+1:]...)
+		}
+	}
+	for _, field := range sortedOverlayAnyMapKeys(operations.Replace) {
+		node, err := overlayValueNode(operations.Replace[field])
+		if err != nil {
+			return fmt.Errorf("dns.replace.%s: %w", field, err)
+		}
+		if index := mappingValueIndex(dns, field); index >= 0 {
+			dns.Content[index] = node
+		} else {
+			dns.Content = append(dns.Content, stringNode(field), node)
+		}
+	}
 	patch, err := overlayMappingNode(operations.Merge)
 	if err != nil {
 		return fmt.Errorf("dns.merge: %w", err)
@@ -741,6 +806,15 @@ func overlayValueNode(value any) (*yaml.Node, error) {
 }
 
 func sortedOverlayMapKeys(values map[string]map[string]any) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sortedOverlayAnyMapKeys(values map[string]any) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)

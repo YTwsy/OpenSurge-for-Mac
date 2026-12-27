@@ -1,10 +1,12 @@
 import { Select } from './Select'
+import { ValidationSummary } from './ValidationSummary'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { t } from '../i18n'
+import { systemDNSAction } from '../systemDNS'
 import type { OperationNotification } from './OperationNotifications'
 import { parseProxyShareLinks, type ProxyShareLinkError } from '../proxyShareLinks'
-import type { ProfileOverlay, ProfileOverlayDocument, ProfileOverlayPreview, Source } from '../types'
+import type { ProfileOverlay, ProfileOverlayDocument, ProfileOverlayPreview, Source, SystemDNSAdaptation } from '../types'
 
 type EditorMode = 'guided' | 'yaml'
 type PreviewTab = 'changes' | 'source' | 'overlay' | 'effective' | 'final'
@@ -230,9 +232,24 @@ function ProfileOverlayPreviewDialog({ preview, tab, onTabChange, onClose }: { p
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [onClose])
   const content = tab === 'source' ? preview.source_yaml : tab === 'overlay' ? preview.overlay_yaml : tab === 'effective' ? preview.effective_profile_yaml : preview.final_mihomo_yaml
-  return <dialog className="profile-overlay-preview-dialog" open aria-modal="true" aria-labelledby="overlay-preview-title"><header><div><small>COMPOSITION PREVIEW</small><h2 id="overlay-preview-title">{t('最终配置预览')}</h2><p>{t(preview.validation)}</p></div><button type="button" autoFocus aria-label={t('关闭最终配置预览')} onClick={onClose}>×</button></header><nav aria-label={t('配置预览层级')}><button type="button" className={tab === 'changes' ? 'active' : ''} onClick={() => onTabChange('changes')}>{t('变化摘要')}</button><button type="button" className={tab === 'source' ? 'active' : ''} onClick={() => onTabChange('source')}>{t('原始来源')}</button><button type="button" className={tab === 'overlay' ? 'active' : ''} onClick={() => onTabChange('overlay')}>{t('附加配置')}</button><button type="button" className={tab === 'effective' ? 'active' : ''} onClick={() => onTabChange('effective')}>{t('有效来源')}</button><button type="button" className={tab === 'final' ? 'active' : ''} onClick={() => onTabChange('final')}>{t('最终 mihomo')}</button></nav>{tab === 'changes' ? <div className="overlay-preview-changes"><OverlayMetric value={`+${preview.diff.proxies_added.length}/-${preview.diff.proxies_removed.length}`} label="节点" /><OverlayMetric value={`+${preview.diff.groups_added.length}/-${preview.diff.groups_removed.length}`} label="策略组" /><OverlayMetric value={signed(preview.diff.rule_count_delta)} label="规则" /><OverlayMetric value={preview.effective_inventory.rule_count} label="最终规则数" /><div><strong>{t('组合顺序')}</strong><p>{t('OpenSurge 系统与设备规则 → 高优先级自定义规则 → 订阅规则 → 专家低优先级规则 → 最终 MATCH')}</p></div><DNSReferencePreview references={preview.dns_references} /></div> : <pre tabIndex={0}>{content}</pre>}<footer><span>{t('预览可能包含节点参数，仅通过本机认证控制面展示。')}</span><button type="button" onClick={onClose}>{t('完成')}</button></footer></dialog>
+  const blockers = preview.blockers ?? []
+  return <dialog className="profile-overlay-preview-dialog" open aria-modal="true" aria-labelledby="overlay-preview-title"><header><div><small>COMPOSITION PREVIEW</small><h2 id="overlay-preview-title">{t('最终配置预览')}</h2><p>{t(preview.validation)}</p></div><button type="button" autoFocus aria-label={t('关闭最终配置预览')} onClick={onClose}>×</button></header><nav aria-label={t('配置预览层级')}><button type="button" className={tab === 'changes' ? 'active' : ''} onClick={() => onTabChange('changes')}>{t('变化摘要')}</button><button type="button" className={tab === 'source' ? 'active' : ''} onClick={() => onTabChange('source')}>{t('原始来源')}</button><button type="button" className={tab === 'overlay' ? 'active' : ''} onClick={() => onTabChange('overlay')}>{t('附加配置')}</button><button type="button" className={tab === 'effective' ? 'active' : ''} onClick={() => onTabChange('effective')}>{t('有效来源')}</button><button type="button" className={tab === 'final' ? 'active' : ''} onClick={() => onTabChange('final')}>{t('最终 mihomo')}</button></nav>{tab === 'changes' ? <div className="overlay-preview-changes">{blockers.length > 0 && <div className="overlay-preview-blockers"><ValidationSummary blockers={blockers} warnings={[]} /></div>}<OverlayMetric value={`+${preview.diff.proxies_added.length}/-${preview.diff.proxies_removed.length}`} label="节点" /><OverlayMetric value={`+${preview.diff.groups_added.length}/-${preview.diff.groups_removed.length}`} label="策略组" /><OverlayMetric value={signed(preview.diff.rule_count_delta)} label="规则" /><OverlayMetric value={preview.effective_inventory.rule_count} label="最终规则数" /><div><strong>{t('组合顺序')}</strong><p>{t('OpenSurge 系统与设备规则 → 高优先级自定义规则 → 订阅规则 → 专家低优先级规则 → 最终 MATCH')}</p></div><SystemDNSAdaptationPreview adaptations={preview.system_dns_adaptations} /><DNSReferencePreview references={preview.dns_references} /></div> : tab === 'final' && !content && blockers.length > 0 ? <div className="overlay-preview-blocked"><ValidationSummary blockers={blockers} warnings={[]} /><p>{t('最终 mihomo 配置因以上阻断项未能生成；请切换到“原始来源”或“有效来源”查看具体 DNS 字段。')}</p></div> : <pre tabIndex={0}>{content}</pre>}<footer><span>{t('预览可能包含节点参数，仅通过本机认证控制面展示。')}</span><button type="button" onClick={onClose}>{t('完成')}</button></footer></dialog>
 }
 
+
+function SystemDNSAdaptationPreview({ adaptations }: { adaptations?: SystemDNSAdaptation[] }) {
+  if (!adaptations?.length) return null
+  return <div className="dns-reference-preview"><details>
+    <summary>{t('Mac 系统 DNS 自动适配')}</summary>
+    <p>{t('开启 Mac 系统 DNS 时，OpenSurge 会自动适配订阅中常见的 system / dhcp://system 解析器，避免形成递归循环。')}</p>
+    <ul>{adaptations.map(item => <li key={`${item.field}-${item.original}`}>
+      <strong>{item.field}</strong>
+      <span>{systemDNSAction(item)}</span>
+      <code>{item.original}</code>
+      {item.effective ? <code>→ {item.effective}</code> : null}
+    </li>)}</ul>
+  </details></div>
+}
 
 function DNSReferencePreview({ references }: { references: ProfileOverlayPreview['dns_references'] }) {
   if (!references?.length) return null
@@ -268,7 +285,9 @@ function expertOperationCount(document: ProfileOverlayDocument) {
     + Object.keys(document.rule_providers.add).length
     + Object.keys(document.rule_providers.replace).length
     + Object.keys(document.dns.merge).length
+    + Object.keys(document.dns.replace ?? {}).length
     + Object.keys(document.dns.append).length
+    + (document.dns.remove?.length ?? 0)
 }
 
 function lines(values: string[]) {

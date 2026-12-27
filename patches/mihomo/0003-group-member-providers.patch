@@ -1,0 +1,71 @@
+--- a/adapter/outboundgroup/groupbase.go
++++ b/adapter/outboundgroup/groupbase.go
+@@ -121,0 +122,13 @@
++// Return parallel arrays from one filtered snapshot, including duplicate
++// names. Top-level members have no provider. Do not trigger a health check.
++func (gb *GroupBase) memberNames() ([]string, []string) {
++	members := gb.GetProxies(false)
++	names := make([]string, len(members))
++	providers := make([]string, len(members))
++	for i, member := range members {
++		names[i] = member.Name()
++		providers[i] = member.ProxyInfo().ProviderName
++	}
++	return names, providers
++}
++
+--- a/adapter/outboundgroup/selector.go
++++ b/adapter/outboundgroup/selector.go
+@@ -57,4 +57,2 @@
+-	all := []string{}
+-	for _, proxy := range s.GetProxies(false) {
+-		all = append(all, proxy.Name())
+-	}
++	all, providers := s.memberNames()
++	current := s.Unwrap(nil, false)
+@@ -70 +68,2 @@
+-		"now":           s.Now(),
++		"now":           current.Name(),
++		"nowProvider":   current.ProxyInfo().ProviderName,
+@@ -71,0 +71 @@
++		"allProviders":  providers,
+--- a/adapter/outboundgroup/fallback.go
++++ b/adapter/outboundgroup/fallback.go
+@@ -82,4 +82,2 @@
+-	all := []string{}
+-	for _, proxy := range f.GetProxies(false) {
+-		all = append(all, proxy.Name())
+-	}
++	all, providers := f.memberNames()
++	current := f.Unwrap(nil, false)
+@@ -88 +86,2 @@
+-		"now":            f.Now(),
++		"now":            current.Name(),
++		"nowProvider":    current.ProxyInfo().ProviderName,
+@@ -89,0 +89 @@
++		"allProviders":   providers,
+--- a/adapter/outboundgroup/urltest.go
++++ b/adapter/outboundgroup/urltest.go
+@@ -166,4 +166,2 @@
+-	all := []string{}
+-	for _, proxy := range u.GetProxies(false) {
+-		all = append(all, proxy.Name())
+-	}
++	all, providers := u.memberNames()
++	current := u.Unwrap(nil, false)
+@@ -172 +170,2 @@
+-		"now":            u.Now(),
++		"now":            current.Name(),
++		"nowProvider":    current.ProxyInfo().ProviderName,
+@@ -173,0 +173 @@
++		"allProviders":   providers,
+--- a/adapter/outboundgroup/loadbalance.go
++++ b/adapter/outboundgroup/loadbalance.go
+@@ -261,4 +261 @@
+-	var all []string
+-	for _, proxy := range lb.GetProxies(false) {
+-		all = append(all, proxy.Name())
+-	}
++	all, providers := lb.memberNames()
+@@ -267,0 +265 @@
++		"allProviders":   providers,

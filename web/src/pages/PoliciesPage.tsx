@@ -6,7 +6,8 @@ import { OutletSummary } from '../components/OutletSummary'
 import { PolicyGroupHealthCard } from '../components/PolicyGroupHealthCard'
 import { PolicyGroupNav } from '../components/PolicyGroupNav'
 import { usePolicyWorkspace } from '../hooks/usePolicyWorkspace'
-import { policyDisplayName } from '../policyDisplay'
+import { groupMembers } from '../proxyHealth'
+import { policyDisplayName, policyMemberLabel } from '../policyDisplay'
 import type { LocalRouting, Overview, ProxyGroup, ProxyHealthEntry } from '../types'
 import { t } from '../i18n'
 
@@ -44,15 +45,23 @@ export function PoliciesPage({ overview, onChanged, viewState, onViewStateChange
   const activeGroupRef = useRef(activeGroup)
   activeGroupRef.current = activeGroup
   const groups = snapshot?.groups ?? emptyGroups
-  const filteredGroups = useMemo(() => groups.filter(group => {
-    const device = group.name.startsWith('device/')
-    if (scope === 'global' && device) return false
-    if (scope === 'device' && !device) return false
+  const filteredGroups = useMemo(() => {
     const query = search.trim().toLowerCase()
-    return !query || group.name.toLowerCase().includes(query) || policyDisplayName(group.name, byName.get(group.name)).toLowerCase().includes(query) || group.options.some(option => option.toLowerCase().includes(query))
-  }), [groups, scope, search, byName])
-  const groupNames = useMemo(() => filteredGroups.map(group => group.name), [filteredGroups])
-  const visibleNames = useMemo(() => [...new Set(filteredGroups.flatMap(group => group.options))], [filteredGroups])
+    return groups.flatMap(group => {
+      const device = group.name.startsWith('device/')
+      if ((scope === 'global' && device) || (scope === 'device' && !device)) return []
+      // Resolve duplicate names before searching. Filtering must not make
+      // a later member selectable or test nodes hidden from the view.
+      const members = groupMembers(group)
+      const wholeGroup = !query || group.name.toLowerCase().includes(query) ||
+        policyDisplayName(group.name, byName.get(group.name)).toLowerCase().includes(query)
+      const options = wholeGroup ? members : members.filter(({ name, key }) =>
+        name.toLowerCase().includes(query) || policyMemberLabel(name, byName.get(key)).toLowerCase().includes(query))
+      return wholeGroup || options.length ? [{ group, members, options }] : []
+    })
+  }, [groups, scope, search, byName])
+  const groupNames = useMemo(() => filteredGroups.map(({ group }) => group.name), [filteredGroups])
+  const visibleNames = useMemo(() => [...new Set(filteredGroups.flatMap(({ options }) => options.map(member => member.key)))], [filteredGroups])
   const testableNames = useMemo(() => visibleNames.filter(name => byName.get(name)?.probeable), [visibleNames, byName])
   const reachable = visibleNames.filter(name => byName.get(name)?.status === 'reachable').length
   const tested = visibleNames.filter(name => {
@@ -65,9 +74,11 @@ export function PoliciesPage({ overview, onChanged, viewState, onViewStateChange
     const updated = await selectWorkspacePolicy(group, policy)
     const deviceID = deviceIDFromPolicyGroup(group)
     if (updated.mode === 'running' && previous !== policy) {
+      const selected = updated.groups.find(item => item.name === group)
+      const selection = policyMemberLabel(policy, byName.get(selected?.selected_probe_id || policy))
       onSuggestConnectionRefresh?.(deviceID
-        ? { key: `device:${deviceID}`, scope: 'device', deviceID, subject: deviceID, selection: policyDisplayName(policy, byName.get(policy)) }
-        : { key: `policy_group:${group}`, scope: 'policy_group', group, subject: policyDisplayName(group, byName.get(group)), selection: policyDisplayName(policy, byName.get(policy)) })
+        ? { key: `device:${deviceID}`, scope: 'device', deviceID, subject: deviceID, selection }
+        : { key: `policy_group:${group}`, scope: 'policy_group', group, subject: policyDisplayName(group, byName.get(group)), selection })
     }
     try { await onChanged() } catch { /* The selection succeeded; overview refresh is best-effort. */ }
   }
@@ -184,7 +195,7 @@ export function PoliciesPage({ overview, onChanged, viewState, onViewStateChange
       <PolicyGroupNav groups={groupNames} activeGroup={activeGroup} onNavigate={navigateToGroup} displayName={name => policyDisplayName(name, byName.get(name))} />
     </div>
     {error && <div className="notice warn" role="alert">{t('策略配置暂不可用：{{error}}', { error })} <button type="button" disabled={loading} onClick={() => void refresh()}>{t('重试')}</button></div>}
-    <section className="policy-health-list">{filteredGroups.map(group => <PolicyGroupHealthCard key={group.name} group={group} search={search.trim()} healthByName={byName} testing={testing} onTest={test} onSelect={policy => select(group.name, policy)} articleRef={registerGroup(group.name)} navigationActive={group.name === activeGroup} />)}</section>
+    <section className="policy-health-list">{filteredGroups.map(({ group, members, options }) => <PolicyGroupHealthCard key={group.name} group={group} members={members} options={options} healthByName={byName} testing={testing} onTest={test} onSelect={policy => select(group.name, policy)} articleRef={registerGroup(group.name)} navigationActive={group.name === activeGroup} />)}</section>
     {!snapshot && loading && <p role="status">{t('正在准备策略配置…')}</p>}
     {snapshot && !filteredGroups.length && <Empty text={t(groups.length ? '当前筛选没有匹配的策略组或节点' : '当前配置还没有策略组；可以导入 mihomo YAML，也可以只在“全局附加配置”中添加节点与策略组。')} />}
     <p className="evidence-note"><strong>{t('检测范围：')}</strong>{t('延迟由网关 Mac 上的 mihomo 访问探测地址得到；它不代表某台下游设备的 DHCP、DNS 或 TUN 路径已经完成端到端验收。')}</p>
@@ -235,7 +246,7 @@ function LocalMacGlobalPolicy({
     const updated = await api.setLocalRouting(routing.mode, policy)
     setRouting(updated)
     if (updated.mode === 'global' && routing.global_group?.selected !== updated.global_group?.selected && updated.global_group) {
-      onSuggestConnectionRefresh?.({ key: 'gateway_local', scope: 'gateway_local', subject: t('Mac 本机'), selection: policyDisplayName(updated.global_group.selected, healthByName.get(updated.global_group.selected)) })
+      onSuggestConnectionRefresh?.({ key: 'gateway_local', scope: 'gateway_local', subject: t('Mac 本机'), selection: policyMemberLabel(updated.global_group.selected, healthByName.get(updated.global_group.selected_probe_id || updated.global_group.selected)) })
     }
     await onChanged()
   }

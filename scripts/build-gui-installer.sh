@@ -11,7 +11,7 @@ if [[ -n "${OPENSURGE_MIHOMO_BINARY:-}" ]]; then
   exit 1
 fi
 DNSMASQ="${OPENSURGE_DNSMASQ_BINARY:-$(command -v dnsmasq || true)}"
-VERSION="${OPENSURGE_VERSION:-0.3.5}"
+VERSION="${OPENSURGE_VERSION:-0.3.6}"
 BUILD_NUMBER="${OPENSURGE_BUILD_NUMBER:-1}"
 RELEASE_TAG="${OPENSURGE_RELEASE_TAG:-v$VERSION}"
 APP_ARCH="${OPENSURGE_APP_ARCH:-$(uname -m)}"
@@ -51,9 +51,10 @@ OPENSURGE_MIHOMO_OUTPUT="$MIHOMO" OPENSURGE_MIHOMO_ARCH="$APP_ARCH" \
   "$ROOT/scripts/build-opensurge-mihomo.sh"
 # Inspect the exact executable that will be copied into the payload. The probe
 # cannot create a TUN or change host routes, even if the builder runs as root.
+# Check provider identity with two local fixtures and a prepared controller.
 cd "$ROOT"
 OMG_PREPARED_MIHOMO_BINARY="$MIHOMO" "$GO_BIN" test ./internal/mihomo \
-  -run '^TestMacTUNIPv6ConfigRealCore$' -count=1
+  -run '^Test(MacTUNIPv6Config|PreparedProviderIdentity)RealCore$' -count=1
 
 cd "$ROOT/web"
 export PATH="$(dirname "$NODE_BIN"):$PATH"

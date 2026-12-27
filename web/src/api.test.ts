@@ -9,12 +9,16 @@ describe('Control API requests', () => {
     document.querySelector('meta[name="opensurge-desktop-session"]')?.remove()
   })
 
-  it('keeps browser transport unchanged and authenticates desktop JSON, file and event requests', async () => {
+  it('keeps browser transport unchanged and authenticates desktop JSON and event requests', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
     vi.stubGlobal('fetch', fetcher)
     await api.overview()
     expect(fetcher).toHaveBeenLastCalledWith('/api/v1/overview', expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }))
     expect(controlEventsURL()).toBe('/api/v1/events')
+    await api.importFile(new File(['rules: []'], 'example.yaml', { type: 'text/yaml' }))
+    expect(fetcher).toHaveBeenLastCalledWith('/api/v1/sources', expect.objectContaining({
+      headers: {}, body: expect.any(FormData),
+    }))
     const marker = document.createElement('meta')
     marker.name = 'opensurge-desktop-session'
     marker.content = 'local-capability'
@@ -24,11 +28,17 @@ describe('Control API requests', () => {
       headers: { 'Content-Type': 'application/json', 'X-OpenSurge-Desktop': 'local-capability' },
       body: JSON.stringify({ language: 'en' }),
     }))
-    await api.importFile(new File(['rules: []'], 'example.yaml', { type: 'text/yaml' }))
-    expect(fetcher).toHaveBeenLastCalledWith('/api/v1/sources', expect.objectContaining({
-      headers: { 'X-OpenSurge-Desktop': 'local-capability' }, body: expect.any(FormData),
-    }))
     expect(controlEventsURL()).toBe('/api/v1/events?desktop_session=local-capability')
+  })
+
+  it('pins a named DNS preview to a library version and keeps regular previews unchanged', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetcher)
+    const doc = { schema_version: 1, enabled: true, yaml: 'dns: {}' }
+    await api.previewCustomDNS(doc, { id: 'source/id', digest: 'version' })
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/custom-dns/preview?source_id=source%2Fid&source_digest=version', expect.objectContaining({ method: 'POST', body: JSON.stringify(doc) }))
+    await api.previewCustomDNS(doc)
+    expect(fetcher).toHaveBeenLastCalledWith('/api/v1/custom-dns/preview', expect.objectContaining({ body: JSON.stringify(doc) }))
   })
 
   it('deletes only the requested source with the current configuration revision', async () => {

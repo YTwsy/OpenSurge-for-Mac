@@ -125,4 +125,57 @@ describe('CustomDNSCard', () => {
     expect((editor as HTMLTextAreaElement).value).toContain('192.0.2.30')
     expect(onDirty).toHaveBeenLastCalledWith(true)
   })
+
+  it('shows an editable warning for a legacy empty draft and protects stale preview targets', async () => {
+    const legacy = { ...initial, empty_nameserver: true, document: { ...initial.document, yaml: 'dns: {nameserver: []}' } }
+    render(<CustomDNSCard onNotify={onNotify} saved={legacy} onSaved={vi.fn()} running={false} onOpenNetwork={vi.fn()}
+      previewSource={{ id: 'lost', name: 'Old', digest: 'abc' }} previewSourceStale />)
+    await userEvent.click(screen.getByText('自定义 DNS'))
+    expect(screen.getByText(/已保存的 dns.nameserver 为空/)).toBeTruthy()
+    expect(screen.getByText(/此来源已更新或移除/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: '预览' }) as HTMLButtonElement).disabled).toBe(true)
+    const editor = screen.getByRole('textbox', { name: '自定义 DNS YAML' })
+    expect((editor as HTMLTextAreaElement).value).toBe(legacy.document.yaml)
+    fireEvent.change(editor, { target: { value: 'dns: {}' } })
+    expect((screen.getByRole('button', { name: '保存草稿' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('distinguishes temporary node DNS, unavailable DNS, and fallback removal in both languages', async () => {
+    await prepareLanguage('en')
+    activateLanguage('en')
+    render(<Card />)
+    await userEvent.click(await screen.findByText('Custom DNS'))
+    await userEvent.click(screen.getByRole('button', { name: 'Replace subscription DNS' }))
+    expect(screen.getByRole('note').textContent).toContain('all subscriptions')
+    vi.mocked(api.previewCustomDNS).mockResolvedValue({ ...preview, blockers: [], system_dns_adaptations: [
+      { field: 'dns.proxy-server-nameserver[0]', original: 'system', action: 'temporary_bootstrap', effective: '9.9.9.9' },
+      { field: 'dns.default-nameserver[0]', original: 'system', action: 'engine_default' },
+      { field: 'dns.fallback[0]', original: 'system', action: 'removed_fallback' },
+    ] })
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    await userEvent.click(await screen.findByText('Mac system DNS automatic adaptation'))
+    const content = screen.getByRole('region', { name: 'Final DNS configuration' }).textContent
+    expect(content).toContain('9.9.9.9')
+    expect(content).toContain('built-in mihomo default-nameserver')
+    expect(content).toContain('Removed fallback')
+    expect(content).not.toMatch(/[\u3400-\u9fff]/)
+  })
+
+  it('supports switching to replace subscription DNS mode and displays system DNS adaptations', async () => {
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: '完全替代订阅 DNS' }))
+    const replaceDoc = { schema_version: 1, enabled: false, mode: 'replace' as const, yaml: initial.document.yaml }
+    vi.mocked(api.saveCustomDNS).mockResolvedValue({ ...initial, revision: 'dns-2', document: replaceDoc, desired: false })
+    await userEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.saveCustomDNS).toHaveBeenCalledWith(replaceDoc, 'dns-1'))
+
+    vi.mocked(api.previewCustomDNS).mockResolvedValue({
+      ...preview,
+      blockers: [],
+      system_dns_adaptations: [{ field: 'dns.direct-nameserver[0]', original: 'system', action: 'deferred_to_start' }],
+    })
+    await userEvent.click(screen.getByRole('button', { name: '预览' }))
+    await userEvent.click(await screen.findByText('Mac 系统 DNS 自动适配'))
+    expect(screen.getByText(/dns\.direct-nameserver\[0\]/)).toBeTruthy()
+  })
 })

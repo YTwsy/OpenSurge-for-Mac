@@ -185,11 +185,21 @@ policy 的常规编辑是整文档提交；地址变化提示另提供仅更新�
 尚无节点也属于正常空状态。候选错误必须显示具体原因并清除旧成功快照，不能回退到旧
 配置启动。
 
-策略页承担完整节点健康中心：`GET /api/v1/proxy-health` 汇总 mihomo `/proxies`，
-`POST /api/v1/proxy-health/tests` 只允许探测当前 snapshot 中的 leaf proxy，并使用固定
-`generate_204` URL 和受限并发调用 mihomo delay API。策略页显示全部节点状态并允许
-Selector 即时切换；设备页仅显示当前出口摘要，打开选择器后才展开候选。该探测是网关
-Mac 上 mihomo 到检测地址的节点可达性，不是下游设备数据面证据。
+策略工作区和 `GET /api/v1/proxy-health` 从 mihomo `/proxies` 读取组成员。
+OpenSurge 核心将过滤后的 `all` 与 `allProviders` 按位置对齐，当前出口的来源由
+`nowProvider` 标记。控制面按来源与原始名称从 `/providers/proxies` 补齐组内订阅节点及其历史。
+旧核心缺少来源时只补齐不存在于顶层且唯一匹配的成员。订阅查询失败时保留顶层记录。
+
+`option_probe_ids` 和组的 `options` 一一对应。订阅成员的 `probe_id` 由来源与完整节点名生成，
+当前出口用 `selected_probe_id` 关联，空标识沿用原名。策略工作区与
+`POST /api/v1/proxy-health/tests` 的 `names` 传标识或原名，保留首尾空格。
+服务端按最新可见快照校验、去重，再选择 `/proxies/{name}/delay` 或
+`/providers/proxies/{provider}/{name}/healthcheck`。请求不能指定路径或检测地址。
+原名优先匹配顶层记录，也兼容唯一订阅成员。拒绝歧义名称和失效标识。
+
+策略页和设备出口选择器可分别检测同名成员，逐项结果按同一标识更新。
+Selector 仍按原名切换，只允许手动选择同一组内首个同名成员。自动组按核心实际出口显示。
+检测结果反映网关 Mac 上 mihomo 到检测地址的可达性。下游设备数据面须另行验证。
 
 运行中与未启动配置的策略页统一使用 `POST /api/v1/policy-workspace`。节点检测
 通过 `Accept: text/event-stream` 请求逐个结果：每个完成的节点发送 `result`，整批

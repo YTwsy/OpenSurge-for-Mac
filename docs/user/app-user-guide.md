@@ -341,7 +341,34 @@ custom rules. Whitelist matches mean Fake-IP, not real-IP exceptions.
 Custom values override matching subscription/global-overlay keys; removing an
 override restores inheritance. IP and resolver lists replace the whole value for
 that key. Hosts take precedence over upstream policy and can also affect node and
-provider resolution; more specific names may win over wildcards.
+provider resolution; more specific names may win over wildcards. To standardize
+DNS across multiple subscriptions (or bypass unadaptable `system` resolvers and
+complex `nameserver-policy` entries), switch **Subscription DNS mode** to
+**Replace subscription DNS**. This discards subscription and overlay `dns`
+settings and keeps merged `hosts`. Omitting `nameserver` uses `1.1.1.1` and
+`8.8.8.8` over unencrypted UDP port 53. Specify reachable upstreams if your
+network blocks or redirects those queries. **Replacement applies to all subscriptions**, including after a switch
+or refresh.
+
+Choose **Resolve in Custom DNS** on a conflicting source to preview your edits
+against that exact version while keeping the current source selected. Save the
+draft, return to Sources and choose which subscription to apply. Select the
+source again if it changes during editing. If an older draft contains an empty
+`dns.nameserver`, add an upstream, remove that field or disable Custom DNS and save.
+
+With Mac system DNS on, Preview explains how `system` and `dhcp://system` are
+handled. If `respect-rules` or a node DNS policy requires a node resolver, the
+stopped gateway can temporarily use a configured direct IP upstream, including
+DoT or DoH with a literal IP and no query or fragment. Startup
+prefers the original Mac DNS when available.
+
+When the primary `nameserver` list contains only `system` or `dhcp://system`,
+OpenSurge uses the original Mac DNS addresses shown in Network Settings.
+Mixed lists keep their explicit upstreams. The subscription stays unchanged.
+If those addresses are unavailable, a node lacks a safe resolver, or a resolver
+has parameters such as `system#PROXY`, save your network settings and select
+**Resolve DNS conflict**. Specify upstreams in Custom DNS, save the draft,
+and return to Network Settings to continue once the check passes.
 
 Enabling requires the managed DNS upstream, TUN auto-route and Mac system DNS
 coordination. While DHCP is enabled, single-label names and the DHCP suffix
@@ -396,7 +423,10 @@ recovery state active until the network has actually been restored.
 - **策略** (Policies) shows the final composed policies, lets you select members
   of manual groups, and tests proxy latency while the gateway is stopped. While
   it is running, the page manages the actually applied Selectors, and changes
-  take effect immediately.
+  take effect immediately. Nodes with the same name from different providers show
+  separate sources and latencies. Search by provider and use **检测当前视图**
+  to test only the filtered results. A manual group selects the first matching
+  name. Give each provider a distinct node prefix to select those nodes separately.
 - **连通性** (Connectivity) shows latency, matched rules, and egress chains
   through the applied configuration and current local-Mac mode. It does not
   represent a downstream-device path.

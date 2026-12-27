@@ -131,20 +131,23 @@ rules:
 	if err := yaml.Unmarshal([]byte(sections), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{
-		"cached":   filepath.Join(dir, "providers", "cached.yaml"),
-		"pathless": "", "absolute-cache": "/var/tmp/shared-provider.yaml",
+	for name, parent := range map[string]string{
+		"cached": filepath.Join(dir, "providers"), "absolute-cache": "/var/tmp",
 	} {
-		if got := decoded.ProxyProviders[name].Path; got != want {
-			t.Fatalf("%s provider path=%q, want %q", name, got, want)
+		got := decoded.ProxyProviders[name].Path
+		if filepath.Dir(got) != parent || filepath.Ext(got) != ".yaml" || !strings.Contains(got, ".opensurge-") {
+			t.Fatalf("HTTP cache %s not scoped within %s: %q", name, parent, got)
 		}
+	}
+	if got := decoded.ProxyProviders["pathless"].Path; got != "" {
+		t.Fatalf("unexpected path for native URL cache: %q", got)
 	}
 	if got := decoded.RuleProviders["remote"].Path; got != "https://example.com/rules.yaml" {
 		t.Fatalf("URL-shaped provider path changed: %q", got)
 	}
 }
 
-func TestLoadImportedProfileSectionsPreservesProviderPathsAcrossContentChanges(t *testing.T) {
+func TestImportedHTTPCachesFollowRemoteIdentity(t *testing.T) {
 	dir := t.TempDir()
 	makeProfile := func(name, url string) string {
 		t.Helper()
@@ -182,8 +185,12 @@ rules: ['MATCH,DIRECT']
 	}
 	remoteA, localA, rulesA := decode(makeProfile("a.yaml", "https://a.example"))
 	remoteB, localB, rulesB := decode(makeProfile("b.yaml", "https://b.example"))
-	if remoteA != remoteB || rulesA != rulesB {
-		t.Fatalf("profile content change moved HTTP caches: proxy=%q/%q rule=%q/%q", remoteA, remoteB, rulesA, rulesB)
+	remoteA2, _, rulesA2 := decode(makeProfile("a2.yaml", "https://a.example"))
+	if remoteA != remoteA2 || rulesA != rulesA2 {
+		t.Fatal("identical HTTP origins should reuse caches across profile versions")
+	}
+	if remoteA == remoteB || rulesA == rulesB {
+		t.Fatalf("distinct HTTP origins shared caches: proxy=%q/%q rule=%q/%q", remoteA, remoteB, rulesA, rulesB)
 	}
 	wantLocal := filepath.Join(dir, "provider.yaml")
 	if localA != wantLocal || localB != wantLocal {
@@ -447,5 +454,61 @@ rules: ["MATCH,DIRECT"]
 				t.Fatalf("InspectImportedProfile() error = %v", err)
 			}
 		})
+	}
+}
+
+func TestImportRetainsSubRulesAndDefaultsForDisabledEmptyDNS(t *testing.T) {
+	const input = "dns: {enable: false, nameserver: []}\nsub-rules: {app: ['MATCH,REJECT']}\nrules: ['SUB-RULE,(DOMAIN,example.org),app', 'MATCH,DIRECT']\n"
+	profile, err := parseImportedProfile([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := renderImportedProfileSections(&profile)
+	if err != nil || !strings.Contains(got, "sub-rules:") || !strings.Contains(got, "MATCH,REJECT") || !strings.Contains(profile.dnsResolverFields, "1.1.1.1") {
+		t.Fatalf("lost sub-rules or DNS defaults: %v\n%s\n%s", err, got, profile.dnsResolverFields)
+	}
+	for _, bad := range []string{
+		strings.Replace(input, ",app'", ",absent'", 1),
+		strings.Replace(input, "MATCH,REJECT", "MATCH,"+LocalRoutingGroupPrefix+"hidden", 1),
+	} {
+		if _, err := InspectImportedProfile([]byte(bad)); err == nil {
+			t.Fatalf("accepted broken sub-rule in %s", bad)
+		}
+	}
+}
+
+func TestImportedHTTPCacheHeadersAndAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile.yaml")
+	raw := `proxy-providers:
+  a: &first {type: http, path: &shared ./nodes.yaml, url: https://example.com/nodes, header: {Authorization: [a-private-token]}}
+  b: {<<: *first, header: {Authorization: [b-private-token]}}
+  c: {type: http, url: https://example.com/other, path: *shared}
+  file: {type: file, path: *shared}
+  pathless: {type: http, url: https://example.com/nodes, header: {Authorization: [b-private-token]}}
+rules: ['MATCH,DIRECT']
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := LoadImportedProfileSections(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Providers map[string]struct{ Path string } `yaml:"proxy-providers"`
+	}
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, name := range []string{"a", "b", "c", "pathless"} {
+		got := doc.Providers[name].Path
+		if paths[got] || !strings.Contains(got, ".opensurge-") || strings.Contains(got, "private-token") {
+			t.Fatalf("invalid HTTP path %s: %s", name, got)
+		}
+		paths[got] = true
+	}
+	if got := doc.Providers["file"].Path; got != filepath.Join(filepath.Dir(path), "nodes.yaml") {
+		t.Fatalf("file alias rewritten to %q", got)
 	}
 }

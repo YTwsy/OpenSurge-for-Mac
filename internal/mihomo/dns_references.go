@@ -263,6 +263,7 @@ type dnsAddress struct {
 	host, port, scheme string
 	ip                 netip.Addr
 	simple             bool
+	bootstrap          bool
 }
 
 func parseDNSAddress(value string) dnsAddress {
@@ -289,8 +290,13 @@ func parseDNSAddress(value string) dnsAddress {
 	}
 	ip, _ := netip.ParseAddr(u.Hostname())
 	n, err := strconv.Atoi(port)
-	simple := err == nil && n > 0 && n <= 65535 && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == "" && (u.Scheme == "udp" || u.Scheme == "tcp") && ip.IsValid() && ip.Zone() == ""
-	return dnsAddress{u.Hostname(), port, u.Scheme, ip, simple}
+	literal := err == nil && n > 0 && n <= 65535 && u.User == nil && u.RawQuery == "" && u.Fragment == "" && ip.IsValid() && ip.Zone() == ""
+	simple := literal && u.Path == "" && (u.Scheme == "udp" || u.Scheme == "tcp")
+	// An encrypted IP upstream can bootstrap nodes without resolving a
+	// hostname. It must never qualify for rewriting as a local UDP/TCP service.
+	bootstrap := literal && !strings.ContainsAny(value, "#?") && !strings.HasSuffix(u.Host, ":") &&
+		(simple || (u.Scheme == "tls" && u.Path == "") || u.Scheme == "https")
+	return dnsAddress{host: u.Hostname(), port: port, scheme: u.Scheme, ip: ip, simple: simple, bootstrap: bootstrap}
 }
 
 func bindDNSReferences(fields string, meta *dnsSourceMetadata) (string, []DNSReference, error) {
@@ -409,13 +415,17 @@ func hasSelfDNSReference(refs []DNSReference) bool {
 }
 
 func finalDNSProbeName(rendered string) (string, error) {
-	refs, err := DNSReferenceBindings(rendered)
-	if err != nil || !hasSelfDNSReference(refs) {
-		return "", err
-	}
 	root, err := decodeSingleYAMLMapping([]byte(rendered))
 	if err != nil {
 		return "", err
+	}
+	if dnsValue(root, dnsProbeKey) == nil {
+		// A pre-upgrade running gateway can restart from a validated legacy
+		// file with no ordinary probe. Listener ownership is still mandatory.
+		refs, err := DNSReferenceBindings(rendered)
+		if err != nil || !hasSelfDNSReference(refs) {
+			return "", err
+		}
 	}
 	name, ok := scalarStringValue(dnsValue(root, dnsProbeKey))
 	if !ok || !strings.HasPrefix(name, "opensurge-ready-") || !strings.HasSuffix(name, ".invalid") {

@@ -37,12 +37,13 @@ const (
 )
 
 type ManualConfig struct {
-	NetworkService string   `json:"network_service"`
-	Interface      string   `json:"interface"`
-	IPv4           string   `json:"ipv4"`
-	SubnetMask     string   `json:"subnet_mask"`
-	Router         string   `json:"router"`
-	DNS            []string `json:"dns"`
+	RequireOriginalDNS bool     `json:"require_original_dns,omitempty"`
+	NetworkService     string   `json:"network_service"`
+	Interface          string   `json:"interface"`
+	IPv4               string   `json:"ipv4"`
+	SubnetMask         string   `json:"subnet_mask"`
+	Router             string   `json:"router"`
+	DNS                []string `json:"dns"`
 }
 
 type InterfaceOption struct {

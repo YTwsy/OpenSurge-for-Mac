@@ -37,6 +37,13 @@ before forwarding. Session/bootstrap endpoints, foreign origins and redirects ar
 Desktop bindings remain limited to explicit capabilities: never expose general shell
 execution or bind gateway managers into the GUI process.
 
+For local profile imports the desktop renderer checks the 10 MiB limit before
+reading the disk file into a Blob. Keep the Fetch serializer alive until the
+multipart body has been read, then obtain and validate its matching boundary.
+Short reads or missing headers fail before POST. Browser uploads use FormData
+directly. Control Service bounds the entire request to 10 MiB plus 64 KiB for
+multipart headers and fields, and separately checks the file limit.
+
 Custom DNS exports use the authenticated `save-dns-file` capability. It accepts
 only the two fixed suggested YAML filenames and at most 2 MiB of text; a native
 Save dialog chooses the actual destination. Import/normalization remains in the
