@@ -1,10 +1,10 @@
-[简体中文](#v036-rc1-主要变化相对-v035) · [English](#english)
+[简体中文](#v036-主要变化相对-v035) · [English](#english)
 
 > **v0.3 series codename · Verdilion**
 
-### v0.3.6-rc.1 主要变化（相对 v0.3.5）
+### v0.3.6 主要变化（相对 v0.3.5）
 
-OpenSurge for Mac `v0.3.6-rc.1` 集中修复 Mac 系统 DNS 协同与订阅解析器冲突、桌面端本地 YAML 导入失败，以及全订阅节点策略组无法在 UI 内测速的问题，并加固了启动监听与配置兼容性检查。感谢 @houyuting0222 在 [#137][i137] 中的反馈，以及 @miyao-git 在 [#138][i138] 和 [#139][i139] 中提供的详细复现与代码分析。
+OpenSurge for Mac v0.3.6 集中修复 Mac 系统 DNS 协同与订阅解析器冲突、桌面端本地 YAML 导入失败，以及全订阅节点策略组无法在 UI 内测速的问题，并加固了启动监听与配置兼容性检查。感谢 @houyuting0222 在 [#137][i137] 中反馈并验证修复，以及 @miyao-git 在 [#138][i138] 和 [#139][i139] 中提供详细复现、代码分析并验证修复。
 
 - **改进 Mac 系统 DNS 协同与自定义 DNS 替代（[#137][i137]）。** 自动适配订阅中的 `system` / `dhcp://system` 解析器：主 `nameserver` 仅有系统解析器时沿用接管前的原 Mac DNS（含局域网 DHCP 接管切换手动 IPv4 前自动记录的原 DNS）；已有显式上游时优先保留显式上游；辅助与策略解析器优先绑定原 Mac DNS，并在 `respect-rules` 或节点解析策略需要时使用直接 IP（含 IP 形式 DoT/DoH）引导上游。来源卡、预览与网络设置接管前检查提前提示 DNS 冲突并引导至「自定义 DNS」，支持新增的「完全替代订阅 DNS」模式（切换或刷新订阅后保持生效）。
 - **修复桌面端本地 YAML 导入报 `multipart: NextPart: EOF`（[#138][i138]）。** 桌面 App 在跨 WebView 传输前完整读取并校验本地 YAML 字节与 multipart 边界，修复点选和拖拽导入失败的问题，并为后端 multipart 封装头部保留额外空间以完整支持 10 MiB 配置文件。
@@ -14,10 +14,10 @@ OpenSurge for Mac `v0.3.6-rc.1` 集中修复 Mac 系统 DNS 协同与订阅解�
 ### 升级前
 
 - 如果 OpenSurge 仍在提供 DHCP，请先安排好其他设备的网络接入，再到「网络设置」停止网关。若无法安全确认运行状态或清理失败，安装会暂停。请保留配置和恢复资料，查看安装日志中的 OpenSurge 错误。
-- 从旧版升级无需先卸载，直接运行新版安装包即可保留现有配置与数据。安装成功后网关保持停止，需重新打开 `/Applications/OpenSurge.app` 手动启动（若使用浏览器控制台请刷新页面）。
+- 从旧版或 `v0.3.6-rc.1` 升级无需先卸载，直接运行正式版安装包即可保留现有配置与数据。安装成功后网关保持停止，需重新打开 `/Applications/OpenSurge.app` 手动启动（若使用浏览器控制台请刷新页面）。
 - 如果此前为绕过 [#137][i137] 手动关闭了 `local_system_dns.enabled`、改写过临时配置或启用了排查草稿，升级后会保留原设置，请在「网络设置」重新开启并核对来源与自定义 DNS 草稿；若此前已在局域网 DHCP 接管模式下切到手动 IPv4 且未填写系统 DNS，建议恢复一次自动 DHCP 后重新接管，或在自定义 DNS 中显式指定上游。
 - 因 HTTP Provider 缓存路径按来源隔离，升级后首次打开策略页或启动网关时可能需要联网重新拉取一次订阅节点。
-- [完整变更 v0.3.5...v0.3.6-rc.1][changes]
+- [完整变更 v0.3.5...v0.3.6][changes]
 
 ### 下载安装包
 
@@ -67,9 +67,9 @@ OpenSurge for Mac 自有代码采用 `GPL-3.0-only`。安装后可在 `/Library/
 
 ## English
 
-### v0.3.6-rc.1 highlights since v0.3.5
+### v0.3.6 highlights since v0.3.5
 
-OpenSurge for Mac `v0.3.6-rc.1` addresses Mac system DNS coordination conflicts with subscription resolvers, desktop local YAML upload failures, and disabled delay testing on subscription-only policy groups, while hardening startup listener and profile compatibility checks. Thanks to @houyuting0222 for reporting [#137][i137], and to @miyao-git for the detailed reproducers and code analysis in [#138][i138] and [#139][i139].
+OpenSurge for Mac v0.3.6 addresses Mac system DNS coordination conflicts with subscription resolvers, desktop local YAML upload failures, and disabled delay testing on subscription-only policy groups, while hardening startup listener and profile compatibility checks. Thanks to @houyuting0222 for reporting and verifying the fix in [#137][i137], and to @miyao-git for the detailed reproducers, code analysis, and verification in [#138][i138] and [#139][i139].
 
 - **Improved Mac system DNS coordination and replacement DNS ([#137][i137]).** Automatically adapts `system` and `dhcp://system` resolvers in subscriptions: when primary `nameserver` contains only system resolvers, OpenSurge reuses the pre-takeover Mac DNS snapshot (including DHCP DNS captured before switching to manual IPv4); mixed lists preserve explicit upstreams; auxiliary and policy resolvers bind to the original Mac DNS or safely bootstrap with a direct IP resolver (including literal-IP DoT/DoH) when required by `respect-rules` or node policies. Source cards, previews and Network Settings preflight checks now report DNS conflicts early with shortcuts to Custom DNS, including a new **Replace subscription DNS** mode that persists across source switches and refreshes.
 - **Fixed desktop local YAML import failing with `multipart: NextPart: EOF` ([#138][i138]).** The desktop renderer now reads and verifies disk-backed YAML bytes and the matching multipart boundary before crossing the WebView transport, fixing both picker and drag-and-drop imports, while reserving envelope overhead in the Control Service so full 10 MiB profiles succeed.
@@ -79,10 +79,10 @@ OpenSurge for Mac `v0.3.6-rc.1` addresses Mac system DNS coordination conflicts 
 ### Before upgrading
 
 - If OpenSurge still serves DHCP, arrange connectivity for other devices before stopping the gateway in Network Settings. Installation pauses if the runtime cannot be safely identified or cleanup fails. Keep your configuration and recovery records, and check the installation log for OpenSurge errors.
-- Upgrading from an earlier version does not require uninstalling first. Run the installer directly to preserve your existing configuration and data. The gateway stays stopped after installation; reopen `/Applications/OpenSurge.app` to start it manually (and reload any open browser console tabs).
+- Upgrading from an earlier version or `v0.3.6-rc.1` does not require uninstalling first. Run the stable installer directly to preserve your existing configuration and data. The gateway stays stopped after installation; reopen `/Applications/OpenSurge.app` to start it manually (and reload any open browser console tabs).
 - If you previously turned off `local_system_dns.enabled`, applied a modified YAML copy, or enabled troubleshooting drafts to work around [#137][i137], those settings are preserved during upgrade—re-enable the switch in Network Settings and review your selected source and Custom DNS draft. If you already switched to manual IPv4 in same-LAN DHCP takeover without manual DNS servers, restore automatic DHCP once before retrying takeover or configure explicit upstreams in Custom DNS.
 - Because HTTP provider cache filenames are now isolated per source identity, opening Policies or starting the gateway for the first time after upgrading may require network access to fetch subscription nodes once.
-- [Full changes from v0.3.5 to v0.3.6-rc.1][changes]
+- [Full changes from v0.3.5 to v0.3.6][changes]
 
 ### Download the installer
 
@@ -130,7 +130,7 @@ OpenSurge for Mac’s own code is licensed under `GPL-3.0-only`. After installat
 
 [mhsource]: https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
 [dnsmasq]: https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.gz
-[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.5...v0.3.6-rc.1
+[changes]: https://github.com/YTwsy/OpenSurge-for-Mac/compare/v0.3.5...v0.3.6
 [i137]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/137
 [i138]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/138
 [i139]: https://github.com/YTwsy/OpenSurge-for-Mac/issues/139
